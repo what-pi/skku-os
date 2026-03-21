@@ -696,9 +696,8 @@ getnice(int pid)
   struct proc *p;
 
   for (p = proc; p < &proc[NPROC]; p++) {
-    // unused의 pid=0은 일치하지 않는다.
     acquire(&p->lock);
-    if (p->pid == pid) {
+    if (p->state != UNUSED && p->pid == pid) {
       int nice = p->nice;
       release(&p->lock);
       return nice;
@@ -709,7 +708,8 @@ getnice(int pid)
 }
 
 int
-setnice(int pid, int value) {
+setnice(int pid, int value) 
+{
 
   if (value < 0 || value > 39) {
     return -1;
@@ -718,7 +718,7 @@ setnice(int pid, int value) {
   struct proc *p;
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
-    if (p->pid == pid) {
+    if (p->state != UNUSED && p->pid == pid) {
       p->nice = value;
       release(&p->lock);
       return 0;
@@ -747,12 +747,16 @@ ps(int pid)
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
 
-    if ((pid == 0 && p->state != UNUSED) || p->pid == pid) {
+    if (p->state != UNUSED && (pid == 0 || p->pid == pid)) {
       if (!printed) {
-        printf("name\tpid\tstate\tpriority\n");
+        printf("name\t\tpid\tstate\t\tpriority\n");
         printed = 1;
       }
-      printf("%s\t%d\t%s\t%d\n", p->name, p->pid, states[p->state], p->nice);
+      int nlen = strlen(p->name);
+      char *ntab = nlen < 8 ? "\t\t" : "\t";
+      int slen = strlen(states[p->state]);
+      char *stab = slen < 8 ? "\t\t" : "\t";
+      printf("%s%s%d\t%s%s%d\n", p->name, ntab, p->pid, states[p->state], stab, p->nice);
     }
 
     release(&p->lock);
@@ -810,7 +814,8 @@ waitpid(int pid)
       release(&wait_lock);
       return -1;
     }
-
+    
+    // 자식이 있지만 zombie가 아님
     sleep(p, &wait_lock);
   }
 }
