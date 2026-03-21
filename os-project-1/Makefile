@@ -146,6 +146,15 @@ UPROGS=\
 	$U/_forphan\
 	$U/_dorphan\
 	$U/_test\
+	$U/_test_getnice\
+	$U/_test_setnice\
+	$U/_test_ps\
+	$U/_test_meminfo\
+	$U/_test_waitpid\
+	$U/_test_pause\
+	$U/_test_sbrk_lazy\
+	$U/_test_all\
+
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
