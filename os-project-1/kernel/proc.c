@@ -715,7 +715,7 @@ setnice(int pid, int value) {
     return -1;
   }
 
-  struct proc* p;
+  struct proc *p;
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
     if (p->pid == pid) {
@@ -741,7 +741,7 @@ static char *states[] = {
 void
 ps(int pid) 
 {
-  struct proc* p;
+  struct proc *p;
   int printed = 0;
 
   for (p = proc; p < &proc[NPROC]; p++) {
@@ -762,5 +762,57 @@ ps(int pid)
 uint64
 meminfo(void) 
 {
-
+  uint64 mem = count_available_mem();
+  printf("%d\n", mem);
+  return mem;
 }
+
+int
+waitpid(int pid)
+{
+  struct proc *pp;
+  struct proc* p = myproc();
+  int found;
+
+  // waitlock을 먼저 얻기
+  acquire(&wait_lock);
+
+  for (;;) {
+    found = 0;
+    for (pp = proc; pp < &proc[NPROC]; pp++) {
+      if (pp->pid == pid) {
+        // pid가 일치하는 프로세스를 찾음
+        if (pp->parent == p) {
+          acquire(&pp->lock);
+
+          found = 1;
+          if (pp->state == ZOMBIE) {
+            freeproc(pp);
+            release(&pp->lock);
+
+            release(&wait_lock);
+            return 0;
+          }
+          release(&pp->lock);
+
+        } else {
+          // pid는 맞는데 자식이 아님
+          release(&wait_lock);
+          return -1;
+        }
+
+        break;
+      }
+    }
+
+    // pid 가 없거나 killed 됨
+    if (!found || killed(p)) {
+      release(&wait_lock);
+      return -1;
+    }
+
+    sleep(p, &wait_lock);
+  }
+}
+
+
