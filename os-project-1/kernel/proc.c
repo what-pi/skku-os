@@ -763,7 +763,7 @@ uint64
 meminfo(void) 
 {
   uint64 mem = count_available_mem();
-  printf("%d\n", mem);
+  printf("Available memory size: %ld\n", mem);
   return mem;
 }
 
