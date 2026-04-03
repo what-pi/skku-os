@@ -5,6 +5,8 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+extern struct spinlock tickslock;
+extern uint ticks;
 
 struct cpu cpus[NCPU];
 
@@ -229,6 +231,9 @@ userinit(void)
   struct proc *p;
 
   p = allocproc();
+  p->vdeadline = ((uint64)BASE_MTC * p->inv_weight) >> 22;
+  p->eligible = 1;
+  
   initproc = p;
   
   p->cwd = namei("/");
@@ -299,6 +304,7 @@ kfork(void)
   np->nice = p->nice;
   np->weight = p->weight;
   np->inv_weight = p->inv_weight;
+  np->vdeadline = np->vruntime + ((uint64)BASE_MTC * np->inv_weight >> 22);
 
   pid = np->pid;
 
@@ -473,6 +479,7 @@ scheduler(void)
       acquire(&p->lock);
       if (p->state == RUNNABLE) {
         int eligible = (elig_left_term >= (p->vruntime - minvr) * wsum);
+        p->eligible = eligible;
         if (eligible && p->vdeadline < ear_vdeadline) {
           if (best_p != 0) {
             release(&best_p->lock);
@@ -626,6 +633,8 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
+        p->remaintc = BASE_MTC;
+        p->vdeadline = p->vruntime + ((uint64)BASE_MTC * p->inv_weight >> 22);
       }
       release(&p->lock);
     }
@@ -794,19 +803,62 @@ ps(int pid)
   struct proc *p;
   int printed = 0;
 
+  uint64 minvr = (uint64)-1;
+  uint64 wsum = 0;
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE || p->state == RUNNING) {
+      wsum += p->weight;
+      if (p->vruntime < minvr) minvr = p->vruntime;
+    }
+    release(&p->lock);
+  }
+
+  uint64 elig_left_term = 0;
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE || p->state == RUNNING) {
+      elig_left_term += (p->vruntime - minvr) * p->weight;
+    }
+    release(&p->lock);
+  }
+
+  acquire(&tickslock);
+  uint curticks = ticks;
+  release(&tickslock);
+
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
 
     if (p->state != UNUSED && (pid == 0 || p->pid == pid)) {
       if (!printed) {
-        printf("name\t\tpid\tstate\t\tpriority\n");
+        printf("name\t\tpid\tstate\t\tpriority\truntime/weight\truntime\t\tvruntime\tvdeadline\tis_eligible\ttick %d\n", curticks);
         printed = 1;
       }
+
       int nlen = strlen(p->name);
       char *ntab = nlen < 8 ? "\t\t" : "\t";
       int slen = strlen(states[p->state]);
       char *stab = slen < 8 ? "\t\t" : "\t";
-      printf("%s%s%d\t%s%s%d\n", p->name, ntab, p->pid, states[p->state], stab, p->nice);
+
+      int elig;
+      if ((p->state == RUNNABLE || p->state == RUNNING) && wsum > 0) {
+        elig = (elig_left_term >= (p->vruntime - minvr) * wsum);
+      } else {
+        elig = p->eligible;
+      }
+
+      printf("%s%s%d\t%s%s%d\t\t%ld\t\t%ld\t\t%ld\t\t%ld\t\t%s\n", 
+        p->name, ntab, 
+        p->pid, 
+        states[p->state], stab, 
+        p->nice, 
+        p->runtime / p->weight,
+        p->runtime,
+        p->vruntime,
+        p->vdeadline,
+        elig ? "true" : "false"
+      );
     }
 
     release(&p->lock);
@@ -838,7 +890,7 @@ waitpid(int pid)
         // pid가 일치하는 프로세스를 찾음
         if (pp->parent == p) {
           acquire(&pp->lock);
-
+          
           found = 1;
           if (pp->state == ZOMBIE) {
             freeproc(pp);

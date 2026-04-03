@@ -133,6 +133,7 @@ struct proc {
   uint64 inv_weight;           // 2^32 / weight >> 20
   uint64 vruntime;             // calculate while running
   uint64 vdeadline;            // preemption / setnice
+  int eligible;                // 1: true / 0: false
   int remaintc;                // milli tick
   uint64 runtime;
 };
