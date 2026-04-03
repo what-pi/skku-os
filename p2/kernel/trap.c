@@ -81,8 +81,20 @@ usertrap(void)
     kexit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
-    yield();
+  if(which_dev == 2) {
+    p->remaintc -= 1000;
+    p->runtime += 1000;
+    uint64 delta_vr = ((uint64) 1000 * p->inv_weight) >> 22;
+    p->vruntime += delta_vr;
+
+    if (p->remaintc <= 0) {
+      uint64 delta_deadline = ((uint64)BASE_MTC * p->inv_weight) >> 22;
+      p->vdeadline = p->vruntime + delta_deadline;
+
+      p->remaintc = BASE_MTC;
+      yield();
+    }
+  }
 
   prepare_return();
 
@@ -152,8 +164,21 @@ kerneltrap()
   }
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2 && myproc() != 0)
-    yield();
+  if(which_dev == 2 && myproc() != 0) {
+    struct proc *p = myproc();
+    p->remaintc -= 1000;
+    p->runtime += 1000;
+    uint64 delta_vr = ((uint64)1000 * p->inv_weight) >> 22;
+    p->vruntime += delta_vr;
+
+    if (p->remaintc <= 0) {
+      uint64 delta_deadline = ((uint64)BASE_MTC * p->inv_weight) >> 22;
+      p->vdeadline = p->vruntime + delta_deadline;
+
+      p->remaintc = BASE_MTC;
+      yield();
+    }
+  }
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.
@@ -172,9 +197,11 @@ clockintr()
   }
 
   // ask for the next timer interrupt. this also clears
-  // the interrupt request. 1000000 is about a tenth
+  // the interrupt request. 100000 is about a hundredth
   // of a second.
-  w_stimecmp(r_time() + 1000000);
+  // 10만으로 수정.
+  // 교안에 tousandth 라고 잘못되어있다.
+  w_stimecmp(r_time() + 100000);
 }
 
 // check if it's an external interrupt or software interrupt,
@@ -206,11 +233,10 @@ devintr()
     // now allowed to interrupt again.
     if(irq)
       plic_complete(irq);
-
     return 1;
   } else if(scause == 0x8000000000000005L){
     // timer interrupt.
-    clockintr();
+    clockintr();    
     return 2;
   } else {
     return 0;

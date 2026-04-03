@@ -125,6 +125,12 @@ found:
   p->pid = allocpid();
   p->state = USED;
   p->nice = 20; // nice allocation
+  p->weight = weights[20];  // weight allocation
+  p->inv_weight = weight_inv_32[20];  // inv_weight allocation
+                                      // fork 시에는 상속
+  p->vruntime = 0;
+  p->remaintc = BASE_MTC;
+  p->runtime = 0;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -290,6 +296,9 @@ kfork(void)
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
+  np->nice = p->nice;
+  np->weight = p->weight;
+  np->inv_weight = p->inv_weight;
 
   pid = np->pid;
 
@@ -429,7 +438,7 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
-  for(;;){
+  for(;;) {
     // The most recent process to run may have had interrupts
     // turned off; enable them to avoid a deadlock if all
     // processes are waiting. Then turn them back off
@@ -438,27 +447,63 @@ scheduler(void)
     intr_on();
     intr_off();
 
-    int found = 0;
-    for(p = proc; p < &proc[NPROC]; p++) {
+    uint64 minvr = (uint64)-1;
+    uint64 wsum = 0;
+    for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if(p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
-
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
+      if (p->state == RUNNABLE) {
+        wsum += p->weight;
+        if (p->vruntime < minvr) minvr = p->vruntime;
       }
       release(&p->lock);
     }
-    if(found == 0) {
+
+    uint64 elig_left_term = 0;
+    for (p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if (p->state == RUNNABLE) {
+        elig_left_term += (p->vruntime - minvr) * p->weight;
+      }
+      release(&p->lock);
+    }
+
+    struct proc *best_p = 0;
+    uint64 ear_vdeadline = (uint64)-1;
+    for (p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if (p->state == RUNNABLE) {
+        int eligible = (elig_left_term >= (p->vruntime - minvr) * wsum);
+        if (eligible && p->vdeadline < ear_vdeadline) {
+          if (best_p != 0) {
+            release(&best_p->lock);
+          }
+          best_p = p;
+          ear_vdeadline = p->vdeadline;
+          continue; // release 하지 않고 continue
+        }
+      }
+      release(&p->lock);
+    }
+
+    // best를 이미 정해놓았지만 락을 다시 푼 상황에서
+    // 다른 코어가 best를 먼저 실행할 가능성이 있음
+    // 하지만 코어가 하나라서 상관없긴 하다.
+    // 그래도 방어용으로 이전 ear를 쥐고 있는 것으로 구현.
+    if (best_p == 0) {
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
+    } else {
+      // Switch to chosen process.  It is the process's job
+      // to release its lock and then reacquire it
+      // before jumping back to us.
+      best_p->state = RUNNING;
+      c->proc = best_p;
+      swtch(&c->context, &best_p->context);
+
+      // Process is done running for now.
+      // It should have changed its best_p->state before coming back.
+      c->proc = 0;
+      release(&best_p->lock);
     }
   }
 }
@@ -720,6 +765,11 @@ setnice(int pid, int value)
     acquire(&p->lock);
     if (p->state != UNUSED && p->pid == pid) {
       p->nice = value;
+      p->weight = weights[value];
+      p->inv_weight = weight_inv_32[value];
+      uint64 delta_deadline = ((uint64) BASE_MTC * p->inv_weight) >> 22;
+      p->vdeadline = p->vruntime + delta_deadline;
+
       release(&p->lock);
       return 0;
     }
@@ -728,7 +778,7 @@ setnice(int pid, int value)
   return -1;
 }
 
-// 메모리 고정
+// Internal linkage, 메모리 고정
 static char *states[] = {
   [UNUSED] "UNUSED",
   [USED] "USED",
@@ -819,5 +869,3 @@ waitpid(int pid)
     sleep(p, &wait_lock);
   }
 }
-
-

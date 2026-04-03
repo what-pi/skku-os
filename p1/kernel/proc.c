@@ -728,7 +728,7 @@ setnice(int pid, int value)
   return -1;
 }
 
-// Internal linkage, 메모리 고정
+// 메모리 고정
 static char *states[] = {
   [UNUSED] "UNUSED",
   [USED] "USED",

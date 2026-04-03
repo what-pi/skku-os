@@ -1,3 +1,5 @@
+#define BASE_MTC 5000 // milli tick
+
 // Saved registers for kernel context switches.
 struct context {
   uint64 ra;
@@ -81,7 +83,27 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+uint64 weights[] = {
+    /* 0 */ 88761, 71755, 56483, 46273, 36291,
+    /* 5 */ 29154, 23254, 18705, 14949, 11916,
+    /* 10 */ 9548, 7620,  6100,  4904,  3906,
+    /* 15 */ 3121, 2501,  1991,  1586,  1277,
+    /* 20 */ 1024, 820,   655,   526,   423,
+    /* 25 */ 335,  272,   215,   172,   137,
+    /* 30 */ 110,  87,    70,    56,    45,
+    /* 35 */ 36,   29,    23,    18,    15
+};
 
+uint64 weight_inv_32[] = {
+    /*  0 */      48388U,      59856U,      76039U,      92817U,     118349U,
+    /*  5 */     147321U,     184699U,     229617U,     287309U,     360437U,
+    /* 10 */     449830U,     563645U,     704094U,     875810U,    1099584U,
+    /* 15 */    1376153U,    1717303U,    2157194U,    2708054U,    3363332U,
+    /* 20 */    4194304U,    5237774U,    6557213U,    8165351U,   10153581U,
+    /* 25 */   12820791U,   15790349U,   19976627U,   24970784U,   31350182U,
+    /* 30 */   39045227U,   49367528U,   61356785U,   76695982U,   95443888U,
+    /* 35 */  119304694U,  148102586U,  186738043U,  238609722U,  286331153U
+};
 
 // Per-process state
 struct proc {
@@ -107,4 +129,10 @@ struct proc {
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
   int nice;                    // Nice value (default: 20, range: 0~39)
+  uint64 weight;               // based on nice
+  uint64 inv_weight;           // 2^32 / weight >> 20
+  uint64 vruntime;             // calculate while running
+  uint64 vdeadline;            // preemption / setnice
+  int remaintc;                // milli tick
+  uint64 runtime;
 };
