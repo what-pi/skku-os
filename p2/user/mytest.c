@@ -3,7 +3,7 @@
 #include "user/user.h"
 
 void cpu_bound_task(int n) {
-  int dummy = 0;
+  volatile int dummy = 0;
   for (int i = 0; i < n; i++) {
     for (int j = 0; j < 10000; j++) {
       dummy += (i * j) % 100;
@@ -94,7 +94,7 @@ int main(int argc, char* argv[]) {
   ps(0);
   for(;;) {
     pause(1000);
-    cpu_bound_task(1000);
+    cpu_bound_task(300000);
     ps(0);
   }
   exit(0);
