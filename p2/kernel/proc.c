@@ -855,7 +855,7 @@ ps(int pid)
 
     if (p->state != UNUSED && (pid == 0 || p->pid == pid)) {
       if (!printed) {
-        printf("name\t\tpid\tstate\t\tpriority\truntime/weight\truntime\t\tvruntime\tvdeadline\tis_eligible\ttick %d\n", curticks);
+        printf("name\t\tpid\tstate\t\tpriority\truntime/weight\truntime\t\tvruntime\tvdeadline\tis_eligible\ttick %d\n", curticks*1000);
         printed = 1;
       }
 
