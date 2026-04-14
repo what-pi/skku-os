@@ -69,10 +69,10 @@ void test2_fairness() {
   for (int i = 0; i < 3; i++) {
     pids[i] = fork();
     if (pids[i] == 0) {
-      setnice(getpid(), nices[i]);
       burn_cpu(50000);
       exit(0);
     }
+    setnice(pids[i], nices[i]);
   }
 
   // Let them run, then snapshot
@@ -116,7 +116,7 @@ void test3_vruntime_convergence() {
 
   printf("  Expect: vruntime of all 3 children ~ equal\n");
   printf("  Expect: runtime of all 3 children ~ equal\n");
-  printf("  Expect: all eligible = true\n");
+  printf("  Expect: all eligible = true (no parent interference)\n");
   printf("TEST 3 DONE\n");
 }
 
@@ -251,18 +251,18 @@ void test7_no_starvation() {
 
   int low = fork();
   if (low == 0) {
-    setnice(getpid(), 39);
     burn_cpu(5000);
     printf("  nice=39 process COMPLETED (not starved)\n");
     exit(0);
   }
+  setnice(low, 39);  // 부모가 설정
 
   int high = fork();
   if (high == 0) {
-    setnice(getpid(), 0);
     burn_cpu(5000);
     exit(0);
   }
+  setnice(high, 0);  // 부모가 설정
 
   // Mid-run snapshot
   pause(15);
@@ -294,8 +294,8 @@ void test8_io_vs_cpu() {
   int io_pid = fork();
   if (io_pid == 0) {
     for (int round = 0; round < 10; round++) {
-      burn_cpu(500);   // short CPU burst
-      pause(5);        // I/O wait
+      burn_cpu(100);   // 매우 짧은 CPU burst
+      pause(10);       // 긴 I/O wait
     }
 
     printf("[I/O process done] Final snapshot:\n");
@@ -327,10 +327,10 @@ void test9_five_priorities() {
   for (int i = 0; i < 5; i++) {
     pids[i] = fork();
     if (pids[i] == 0) {
-      setnice(getpid(), nices[i]);
       burn_cpu(80000);
       exit(0);
     }
+    setnice(pids[i], nices[i]);  // 부모가 설정
   }
 
   pause(40);
