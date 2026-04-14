@@ -327,7 +327,9 @@ kfork(void)
   np->nice = p->nice;
   np->weight = p->weight;
   np->inv_weight = p->inv_weight;
-  np->vdeadline = np->vruntime + ((uint64)BASE_MTC * np->inv_weight >> 22);
+  np->vruntime = p->vruntime;
+  np->vdeadline = np->vruntime + (((uint64)BASE_MTC * np->inv_weight) >> 22);
+  // eligible은 scheduler()에서 계산
 
   pid = np->pid;
 
@@ -509,16 +511,15 @@ scheduler(void)
           }
           best_p = p;
           ear_vdeadline = p->vdeadline;
-          continue; // release 하지 않고 continue
+          continue;
+          // release는 다음 루프에서 best_p가 바뀌거나 루프가 끝날 때
+          // best_p를 찾은 상황에서 다른 코어가 best_p를 스케줄링할 수 있기 때문에 
+          // release는 여기서 하지 않음
         }
       }
       release(&p->lock);
     }
 
-    // best를 이미 정해놓았지만 락을 다시 푼 상황에서
-    // 다른 코어가 best를 먼저 실행할 가능성이 있음
-    // 하지만 코어가 하나라서 상관없긴 하다.
-    // 그래도 방어용으로 이전 ear를 쥐고 있는 것으로 구현.
     if (best_p == 0) {
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
@@ -657,7 +658,8 @@ wakeup(void *chan)
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
         p->remaintc = BASE_MTC;
-        p->vdeadline = p->vruntime + ((uint64)BASE_MTC * p->inv_weight >> 22);
+        p->vdeadline = p->vruntime + (((uint64)BASE_MTC * p->inv_weight) >> 22);
+        // eligible은 scheduler()에서 계산
       }
       release(&p->lock);
     }
@@ -679,6 +681,8 @@ kkill(int pid)
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
+        p->remaintc = BASE_MTC;
+        p->vdeadline = p->vruntime + (((uint64)BASE_MTC * p->inv_weight) >> 22);
       }
       release(&p->lock);
       return 0;
