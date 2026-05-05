@@ -148,3 +148,32 @@ sys_waitpid(void)
   argint(0, &pid);
   return waitpid(pid);
 }
+
+uint64
+sys_mmap(void)
+{
+  int length, prot, flags;
+  uint64 addr;
+  int fd, offset;
+  argint(0, (uint64*)&addr);
+  argint(1, &length);
+  argint(2, &prot);
+  argint(3, &flags);
+  argint(4, &fd);
+  argint(5, &offset);
+  return mmap(addr, length, prot, flags, fd, offset);
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  argint(0, (uint64*)&addr);
+  return munmap(addr);
+}
+
+uint64
+sys_freemem(void)
+{
+  return freemem();
+}  

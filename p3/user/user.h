@@ -29,6 +29,9 @@ int setnice(int pid, int value);
 void ps(int pid);
 uint64 meminfo(void);
 int waitpid(int pid);
+int mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset);
+int munmap(uint64 addr);
+int freemem(void);
 
 // ulib.c
 int stat(const char*, struct stat*);
