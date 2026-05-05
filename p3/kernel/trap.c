@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "file.h"
 
 struct spinlock tickslock;
 uint ticks;
@@ -15,6 +16,9 @@ extern char trampoline[], uservec[];
 void kernelvec();
 
 extern int devintr();
+extern struct mmap_area mmap_areas[64];
+extern struct spinlock mmap_lock;
+extern int mmap_area_count;
 
 void
 trapinit(void)
@@ -68,9 +72,84 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if((r_scause() == 15 || r_scause() == 13) &&
-            vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
+  } else if(r_scause() == 15 || r_scause() == 13) {
     // page fault on lazily-allocated page
+    int va = PGROUNDDOWN(r_stval());
+    int found = 0;
+    acquire(&mmap_lock);
+    for (int i = 0; i < mmap_area_count; i++) {
+      struct mmap_area *ma = &mmap_areas[i];
+      if (ma->p == p && va >= ma->addr + MMAP_BASE && va < ma->addr + ma->length + MMAP_BASE) {
+        found = 1;
+        if (ma->flags & MAP_ANONYMOUS) {
+          // anonymous page
+          uint64 page_va = (uint64)va;
+          int perm = PTE_U | PTE_V;
+          if (ma->prot & PROT_READ) perm |= PTE_R;
+          if (ma->prot & PROT_WRITE) perm |= PTE_W;
+          char* m;
+          if ((m = kalloc()) == 0) {
+            printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+            setkilled(p);
+            break;
+          }
+          memset(m, 0, PGSIZE);
+          mmappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
+          p->mmap_top = max(p->mmap_top, MMAP_BASE + ma->addr + ma->length);
+        } else {
+          // file-backed page
+          if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
+            // write to read-only page
+            printf("usertrap(): write to read-only page pid=%d, va=0x%lx\n", p->pid, r_stval());
+            setkilled(p);
+            break;
+          }
+          if ((ma->prot & PROT_READ) == 0) {
+            // read from non-readable page
+            printf("usertrap(): read from non-readable page pid=%d, va=0x%lx\n", p->pid, r_stval());
+            setkilled(p);
+            break;
+          }
+
+          uint64 page_va = (uint64)va;
+          int perm = PTE_U | PTE_V;
+          if (ma->prot & PROT_READ) perm |= PTE_R;
+          if (ma->prot & PROT_WRITE) perm |= PTE_W;
+          int page_offset = ma->offset + (page_va - (ma->addr + MMAP_BASE));
+          char* m;
+          if ((m = kalloc()) == 0) {
+            // todo: unmap previously mapped pages
+            printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+            setkilled(p);
+            break;
+          }
+          if (readi(ma->f->ip, 0, (uint64)m, page_offset, PGSIZE) < 0) {
+            kfree(m);
+            // todo: unmap previously mapped pages
+            printf("usertrap(): readi failed pid=%d\n", p->pid);
+            setkilled(p);
+            break;
+          }
+          mmappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
+          p->mmap_top = max(p->mmap_top, MMAP_BASE + ma->addr + ma->length);
+        }
+        break;
+      }
+    }
+    release(&mmap_lock);
+    if (!found) {
+      // lazy allocation for heap
+      if (va < p->sz) {
+        if (alloc_page(p->pagetable, va) != 0) {
+          printf("usertrap(): alloc_page failed pid=%d\n", p->pid);
+          setkilled(p);
+        }
+      } else {
+        printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+        printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+        setkilled(p);
+      }
+    }
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

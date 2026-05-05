@@ -482,7 +482,7 @@ scheduler(void)
     uint64 wsum = 0;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE || p->state == RUNNING) {
         wsum += p->weight;
         if (p->vruntime < minvr) minvr = p->vruntime;
       }
@@ -492,7 +492,7 @@ scheduler(void)
     uint64 elig_left_term = 0;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE || p->state == RUNNING) {
         elig_left_term += (p->vruntime - minvr) * p->weight;
       }
       release(&p->lock);
@@ -502,10 +502,10 @@ scheduler(void)
     uint64 ear_vdeadline = (uint64)-1;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE || p->state == RUNNING) {
         int eligible = (elig_left_term >= (p->vruntime - minvr) * wsum);
         p->eligible = eligible;
-        if (eligible && p->vdeadline < ear_vdeadline) {
+        if (p->state == RUNNABLE && eligible && p->vdeadline < ear_vdeadline) {
           if (best_p != 0) {
             release(&best_p->lock);
           }
@@ -513,7 +513,7 @@ scheduler(void)
           ear_vdeadline = p->vdeadline;
           continue;
           // release는 다음 루프에서 best_p가 바뀌거나 루프가 끝날 때
-          // best_p를 찾은 상황에서 다른 코어가 best_p를 스케줄링할 수 있기 때문에 
+          // best_p를 찾고 다른 코어가 best_p를 스케줄링할 수 있기 때문에 
           // release는 여기서 하지 않음
         }
       }
@@ -803,7 +803,8 @@ setnice(int pid, int value)
       p->nice = value;
       p->weight = weights[value];
       p->inv_weight = weight_inv_32[value];
-      uint64 delta_deadline = ((uint64) BASE_MTC * p->inv_weight) >> 22;
+      uint64 slice = (p->state == RUNNING) ? p->remaintc : BASE_MTC;
+      uint64 delta_deadline = ((uint64)slice * p->inv_weight) >> 22;
       p->vdeadline = p->vruntime + delta_deadline;
 
       release(&p->lock);

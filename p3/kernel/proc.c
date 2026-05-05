@@ -5,6 +5,8 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "file.h"
 extern struct spinlock tickslock;
 extern uint ticks;
 
@@ -16,6 +18,7 @@ struct proc *initproc;
 
 int nextpid = 1;
 struct spinlock pid_lock;
+struct spinlock mmap_lock;
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
@@ -50,6 +53,8 @@ uint64 weight_inv_32[40] = {
     /* 35 */  119304694U,  148102586U,  186738043U,  238609722U,  286331153U
 };
 
+struct mmap_area mmap_areas[64];
+int mmap_area_count = 0;
 
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
@@ -76,6 +81,7 @@ procinit(void)
   
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  initlock(&mmap_lock, "mmap_lock");
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
@@ -311,6 +317,13 @@ kfork(void)
   }
   np->sz = p->sz;
 
+  if (mmapcopy(p->pagetable, np->pagetable, p->mmap_top) < 0) {
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
+  np->mmap_top = p->mmap_top;
+
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
@@ -330,6 +343,22 @@ kfork(void)
   np->vruntime = p->vruntime;
   np->vdeadline = np->vruntime + (((uint64)BASE_MTC * np->inv_weight) >> 22);
   // eligible은 scheduler()에서 계산
+
+  acquire(&mmap_lock);
+  for (int i = 0; i < mmap_area_count; i++) {
+    if (mmap_areas[i].p->pid == p->pid) {
+      mmap_areas[mmap_area_count].p = np;
+      mmap_areas[mmap_area_count].addr = mmap_areas[i].addr;
+      mmap_areas[mmap_area_count].length = mmap_areas[i].length;
+      mmap_areas[mmap_area_count].offset = mmap_areas[i].offset;
+      mmap_areas[mmap_area_count].prot = mmap_areas[i].prot;
+      mmap_areas[mmap_area_count].flags = mmap_areas[i].flags;
+      mmap_areas[mmap_area_count].fd = mmap_areas[i].fd;
+      mmap_areas[mmap_area_count].f = mmap_areas[i].f;
+      mmap_area_count++;
+    }
+  }
+  release(&mmap_lock);  
 
   pid = np->pid;
 
@@ -915,7 +944,6 @@ waitpid(int pid)
     found = 0;
     for (pp = proc; pp < &proc[NPROC]; pp++) {
       if (pp->pid == pid) {
-        // pid가 일치하는 프로세스를 찾음
         if (pp->parent == p) {
           acquire(&pp->lock);
           
@@ -930,7 +958,7 @@ waitpid(int pid)
           release(&pp->lock);
 
         } else {
-          // pid는 맞는데 자식이 아님
+          // 자식이 아님
           release(&wait_lock);
           return -1;
         }
@@ -939,13 +967,139 @@ waitpid(int pid)
       }
     }
 
-    // pid 가 없거나 killed 됨
+    // pid 가 없거나 killed
     if (!found || killed(p)) {
       release(&wait_lock);
       return -1;
     }
     
-    // 자식이 있지만 zombie가 아님
+    // 자식이 있지만 zombie가 아니다
     sleep(p, &wait_lock);
   }
+}
+
+int
+mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset) 
+{
+  if (addr % PGSIZE != 0 ) {
+    return 0;
+  }
+  if (length % PGSIZE != 0 ) {
+    return 0;
+  }
+  if (length == 0) {
+    return 0;
+  }
+  int n = length / PGSIZE;
+  struct proc* p = myproc();
+  int allocated = 0;
+
+  // if the protection from file and prot are different
+  // The situation in which the mapping area is overlapped is not considered
+  // If additional errors occur, we will let you know by writing notifications
+
+  if (flags & MAP_ANONYMOUS) {
+    if (fd != -1 || offset != 0)
+      return 0;
+    if (flags & MAP_POPULATE) {
+      int perm = PTE_U | PTE_V;
+      if (prot & PROT_READ) perm |= PTE_R;
+      if (prot & PROT_WRITE) perm |= PTE_W;
+      for (int i=0; i<n; i++) {
+        char* m;
+        if ((m = kalloc()) == 0) {
+          // todo: unmap previously mapped pages
+          return 0;
+        }
+        memset(m, 0, PGSIZE);
+        mmappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, (uint64)m, PGSIZE, perm);
+      }
+      p->mmap_top = max(p->mmap_top, MMAP_BASE + addr + length);
+      allocated = 1;
+    } else {
+      // lazy
+      allocated = 0;
+    }
+  } else {
+    // file mapped
+    struct file *f = p->ofile[fd];
+    if (fd < 0 || fd >= NOFILE || f == 0) {
+      return 0;
+    }
+    if (prot & PROT_WRITE && (f->writable == 0)) {
+      return 0;
+    }
+    if (prot & PROT_READ && (f->readable == 0)) {
+      return 0;
+    }
+    if (flags & MAP_POPULATE) {
+      int perm = PTE_U | PTE_V;
+      if (prot & PROT_READ) perm |= PTE_R;
+      if (prot & PROT_WRITE) perm |= PTE_W;
+      for (int i=0; i<n; i++) {
+        char* m;
+        if ((m = kalloc()) == 0) {
+          // todo: unmap previously mapped pages
+          return 0;
+        }
+        if (readi(f->ip, 0, (uint64)m, offset + i*PGSIZE, PGSIZE) < 0) {
+          kfree(m);
+          // todo: unmap previously mapped pages
+          return 0;
+        }
+        mmappages(p->pagetable, MMAP_BASE + addr + i*PGSIZE, (uint64)m, PGSIZE, perm);
+      }
+      p->mmap_top = max(p->mmap_top, MMAP_BASE + addr + length);
+      allocated = 1;
+    } else {
+      // lazy
+      allocated = 0;
+    }
+  }
+  acquire(&mmap_lock);
+  mmap_areas[mmap_area_count].addr = addr;
+  mmap_areas[mmap_area_count].length = length;
+  mmap_areas[mmap_area_count].prot = prot;
+  mmap_areas[mmap_area_count].flags = flags;
+  mmap_areas[mmap_area_count].offset = offset;
+  mmap_areas[mmap_area_count].p = p;
+  mmap_areas[mmap_area_count].fd = fd;
+  if (fd != -1) {
+    mmap_areas[mmap_area_count].f = p->ofile[fd];
+  }
+  mmap_area_count++;
+  release(&mmap_lock);
+  return MMAP_BASE + addr;
+}
+
+int 
+munmap(uint64 addr) 
+{
+  if (addr % PGSIZE != 0 ) {
+    return -1;
+  }
+  struct proc* p = myproc();
+  acquire(&mmap_lock);
+  for (int i=0; i<mmap_area_count; i++) {
+    if (mmap_areas[i].p == p && mmap_areas[i].addr == addr) {
+      for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
+        uvmunmap(p->pagetable, MMAP_BASE + addr + j * PGSIZE, 1, 1);
+      }
+      // remove from mmap_areas
+      for (int j = i; j < mmap_area_count - 1; j++) {
+        mmap_areas[j] = mmap_areas[j + 1];
+      }
+      mmap_area_count--;
+      release(&mmap_lock);
+      return 1;
+    }
+  }
+  release(&mmap_lock);
+  return -1;
+}
+
+int 
+freemem(void)
+{
+  return count_available_mem() / PGSIZE;
 }

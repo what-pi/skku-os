@@ -12,4 +12,7 @@
 #define FSSIZE       2000  // size of file system in blocks
 #define MAXPATH      128   // maximum file path name
 #define USERSTACK    1     // user stack pages
-
+#define PROT_READ  0x1   // page can be read
+#define PROT_WRITE 0x2   // page can be written
+#define MAP_ANONYMOUS 0x1
+#define MAP_POPULATE 0x2

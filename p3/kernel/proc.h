@@ -1,4 +1,5 @@
 #define BASE_MTC 5000 // milli tick
+#define MMAP_BASE 0x40000000
 
 // Saved registers for kernel context switches.
 struct context {
@@ -117,4 +118,16 @@ struct proc {
   int eligible;                // 1: true / 0: false
   int remaintc;                // milli tick
   uint64 runtime;
+  uint64 mmap_top;             // the top of mmap area
+};
+
+struct mmap_area {
+  struct file* f;
+  uint64 addr;
+  int length;
+  int offset;
+  int prot;
+  int flags;
+  int fd;
+  struct proc* p;  // the process with this mmap_area
 };

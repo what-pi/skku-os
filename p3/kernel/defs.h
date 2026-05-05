@@ -107,6 +107,7 @@ int             setnice(int pid, int value);
 void            ps(int pid);
 uint64          meminfo(void);
 int             waitpid(int pid);
+int             mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset);
 
 // swtch.S
 void            swtch(struct context*, struct context*);
