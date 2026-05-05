@@ -122,7 +122,6 @@ struct proc {
 };
 
 struct mmap_area {
-  struct file* f;
   uint64 addr;
   int length;
   int offset;

@@ -3,6 +3,8 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+#include "sleeplock.h"
+#include "fs.h"
 #include "proc.h"
 #include "defs.h"
 #include "file.h"
@@ -94,8 +96,9 @@ usertrap(void)
             break;
           }
           memset(m, 0, PGSIZE);
-          mmappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
-          p->mmap_top = max(p->mmap_top, MMAP_BASE + ma->addr + ma->length);
+          mappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
+          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+          p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
         } else {
           // file-backed page
           if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
@@ -110,7 +113,7 @@ usertrap(void)
             setkilled(p);
             break;
           }
-
+          struct file *f = ma->p->ofile[ma->fd];
           uint64 page_va = (uint64)va;
           int perm = PTE_U | PTE_V;
           if (ma->prot & PROT_READ) perm |= PTE_R;
@@ -123,15 +126,16 @@ usertrap(void)
             setkilled(p);
             break;
           }
-          if (readi(ma->f->ip, 0, (uint64)m, page_offset, PGSIZE) < 0) {
+          if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) < 0) {
             kfree(m);
             // todo: unmap previously mapped pages
             printf("usertrap(): readi failed pid=%d\n", p->pid);
             setkilled(p);
             break;
           }
-          mmappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
-          p->mmap_top = max(p->mmap_top, MMAP_BASE + ma->addr + ma->length);
+          mappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
+          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+          p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
         }
         break;
       }
@@ -140,8 +144,8 @@ usertrap(void)
     if (!found) {
       // lazy allocation for heap
       if (va < p->sz) {
-        if (alloc_page(p->pagetable, va) != 0) {
-          printf("usertrap(): alloc_page failed pid=%d\n", p->pid);
+        if (vmfault(p->pagetable, va, r_scause() == 13 ? 1 : 0) == 0) {
+          printf("usertrap(): vmfault failed pid=%d\n", p->pid);
           setkilled(p);
         }
       } else {

@@ -108,6 +108,8 @@ void            ps(int pid);
 uint64          meminfo(void);
 int             waitpid(int pid);
 int             mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset);
+int             munmap(uint64 addr);
+int             freemem(void);
 
 // swtch.S
 void            swtch(struct context*, struct context*);
@@ -166,6 +168,7 @@ pagetable_t     uvmcreate(void);
 uint64          uvmalloc(pagetable_t, uint64, uint64, int);
 uint64          uvmdealloc(pagetable_t, uint64, uint64);
 int             uvmcopy(pagetable_t, pagetable_t, uint64);
+int             mmapcopy(pagetable_t, pagetable_t, uint64);
 void            uvmfree(pagetable_t, uint64);
 void            uvmunmap(pagetable_t, uint64, uint64, int);
 void            uvmclear(pagetable_t, uint64);

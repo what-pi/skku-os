@@ -5,8 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "sleeplock.h"
 #include "fs.h"
 #include "file.h"
+
 extern struct spinlock tickslock;
 extern uint ticks;
 
@@ -354,7 +356,6 @@ kfork(void)
       mmap_areas[mmap_area_count].prot = mmap_areas[i].prot;
       mmap_areas[mmap_area_count].flags = mmap_areas[i].flags;
       mmap_areas[mmap_area_count].fd = mmap_areas[i].fd;
-      mmap_areas[mmap_area_count].f = mmap_areas[i].f;
       mmap_area_count++;
     }
   }
@@ -992,13 +993,8 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
   }
   int n = length / PGSIZE;
   struct proc* p = myproc();
-  int allocated = 0;
-
-  // if the protection from file and prot are different
-  // The situation in which the mapping area is overlapped is not considered
-  // If additional errors occur, we will let you know by writing notifications
-
   if (flags & MAP_ANONYMOUS) {
+    // anonymous mapping
     if (fd != -1 || offset != 0)
       return 0;
     if (flags & MAP_POPULATE) {
@@ -1012,13 +1008,12 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
           return 0;
         }
         memset(m, 0, PGSIZE);
-        mmappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, (uint64)m, PGSIZE, perm);
+        mappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, (uint64)m, PGSIZE, perm);
       }
-      p->mmap_top = max(p->mmap_top, MMAP_BASE + addr + length);
-      allocated = 1;
+      int new_mmap_top = MMAP_BASE + addr + length;
+      p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
     } else {
       // lazy
-      allocated = 0;
     }
   } else {
     // file mapped
@@ -1047,13 +1042,12 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
           // todo: unmap previously mapped pages
           return 0;
         }
-        mmappages(p->pagetable, MMAP_BASE + addr + i*PGSIZE, (uint64)m, PGSIZE, perm);
+        mappages(p->pagetable, MMAP_BASE + addr + i*PGSIZE, (uint64)m, PGSIZE, perm);
       }
-      p->mmap_top = max(p->mmap_top, MMAP_BASE + addr + length);
-      allocated = 1;
+      int new_mmap_top = MMAP_BASE + addr + length;
+      p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
     } else {
       // lazy
-      allocated = 0;
     }
   }
   acquire(&mmap_lock);
@@ -1064,9 +1058,6 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
   mmap_areas[mmap_area_count].offset = offset;
   mmap_areas[mmap_area_count].p = p;
   mmap_areas[mmap_area_count].fd = fd;
-  if (fd != -1) {
-    mmap_areas[mmap_area_count].f = p->ofile[fd];
-  }
   mmap_area_count++;
   release(&mmap_lock);
   return MMAP_BASE + addr;
