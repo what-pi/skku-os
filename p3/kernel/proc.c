@@ -198,6 +198,31 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+
+  if(p->pagetable) {
+    acquire(&mmap_lock);
+    for (int i = 0; i < mmap_area_count; ) {
+      if (mmap_areas[i].p == p) {
+        for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
+          uint64 va = MMAP_BASE + mmap_areas[i].addr + j * PGSIZE;
+          pte_t *pte = walk(p->pagetable, va, 0);
+          if (pte && (*pte & PTE_V)) {
+            uint64 pa = PTE2PA(*pte);
+            kfree((void*)pa);
+            *pte = 0;
+          }
+        }
+        for (int j = i; j < mmap_area_count - 1; j++) {
+          mmap_areas[j] = mmap_areas[j + 1];
+        }
+        mmap_area_count--;
+      } else {
+        i++;
+      }
+    }
+    release(&mmap_lock);
+  }
+
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -209,6 +234,7 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->mmap_top = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -1008,7 +1034,7 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
           return 0;
         }
         memset(m, 0, PGSIZE);
-        mappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, (uint64)m, PGSIZE, perm);
+        mappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, PGSIZE, (uint64)m, perm);
       }
       int new_mmap_top = MMAP_BASE + addr + length;
       p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
@@ -1017,10 +1043,10 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
     }
   } else {
     // file mapped
-    struct file *f = p->ofile[fd];
-    if (fd < 0 || fd >= NOFILE || f == 0) {
+    if (fd < 0 || fd >= NOFILE || p->ofile[fd] == 0) {
       return 0;
     }
+    struct file *f = p->ofile[fd];
     if (prot & PROT_WRITE && (f->writable == 0)) {
       return 0;
     }
@@ -1034,15 +1060,17 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
       for (int i=0; i<n; i++) {
         char* m;
         if ((m = kalloc()) == 0) {
-          // todo: unmap previously mapped pages
           return 0;
         }
-        if (readi(f->ip, 0, (uint64)m, offset + i*PGSIZE, PGSIZE) < 0) {
+        memset(m, 0, PGSIZE);
+        ilock(f->ip);
+        if (readi(f->ip, 0, (uint64)m, offset + i*PGSIZE, PGSIZE) <= 0) {
+          iunlock(f->ip);
           kfree(m);
-          // todo: unmap previously mapped pages
           return 0;
         }
-        mappages(p->pagetable, MMAP_BASE + addr + i*PGSIZE, (uint64)m, PGSIZE, perm);
+        iunlock(f->ip);
+        mappages(p->pagetable, MMAP_BASE + addr + i*PGSIZE, PGSIZE, (uint64)m, perm);
       }
       int new_mmap_top = MMAP_BASE + addr + length;
       p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
@@ -1069,12 +1097,20 @@ munmap(uint64 addr)
   if (addr % PGSIZE != 0 ) {
     return -1;
   }
+  if (addr < MMAP_BASE) {
+    return -1;
+  }
+  addr -= MMAP_BASE; // convert to offset from MMAP_BASE
   struct proc* p = myproc();
   acquire(&mmap_lock);
   for (int i=0; i<mmap_area_count; i++) {
     if (mmap_areas[i].p == p && mmap_areas[i].addr == addr) {
       for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
-        uvmunmap(p->pagetable, MMAP_BASE + addr + j * PGSIZE, 1, 1);
+        uint64 va = MMAP_BASE + addr + j * PGSIZE;
+        pte_t *pte = walk(p->pagetable, va, 0);
+        if (pte && (*pte & PTE_V)) {
+          uvmunmap(p->pagetable, va, 1, 1);
+        }
       }
       // remove from mmap_areas
       for (int j = i; j < mmap_area_count - 1; j++) {

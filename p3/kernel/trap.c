@@ -76,8 +76,9 @@ usertrap(void)
     // ok
   } else if(r_scause() == 15 || r_scause() == 13) {
     // page fault on lazily-allocated page
-    int va = PGROUNDDOWN(r_stval());
+    uint64 va = PGROUNDDOWN(r_stval());
     int found = 0;
+    int lock_released = 0;
     acquire(&mmap_lock);
     for (int i = 0; i < mmap_area_count; i++) {
       struct mmap_area *ma = &mmap_areas[i];
@@ -85,6 +86,12 @@ usertrap(void)
         found = 1;
         if (ma->flags & MAP_ANONYMOUS) {
           // anonymous page
+          if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
+            // write fault on a read-only anonymous mapping
+            printf("usertrap(): write to read-only anon page pid=%d, va=0x%lx\n", p->pid, r_stval());
+            setkilled(p);
+            break;
+          }
           uint64 page_va = (uint64)va;
           int perm = PTE_U | PTE_V;
           if (ma->prot & PROT_READ) perm |= PTE_R;
@@ -96,7 +103,7 @@ usertrap(void)
             break;
           }
           memset(m, 0, PGSIZE);
-          mappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
+          mappages(p->pagetable, page_va, PGSIZE, (uint64)m, perm);
           int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
           p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
         } else {
@@ -119,28 +126,36 @@ usertrap(void)
           if (ma->prot & PROT_READ) perm |= PTE_R;
           if (ma->prot & PROT_WRITE) perm |= PTE_W;
           int page_offset = ma->offset + (page_va - (ma->addr + MMAP_BASE));
+          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+
+          // Release spinlock before acquiring ilock (sleeplock)
+          release(&mmap_lock);
+          lock_released = 1;
+
           char* m;
           if ((m = kalloc()) == 0) {
-            // todo: unmap previously mapped pages
             printf("usertrap(): kalloc failed pid=%d\n", p->pid);
             setkilled(p);
             break;
           }
-          if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) < 0) {
+          memset(m, 0, PGSIZE);
+          ilock(f->ip);
+          if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) <= 0) {
+            iunlock(f->ip);
             kfree(m);
-            // todo: unmap previously mapped pages
             printf("usertrap(): readi failed pid=%d\n", p->pid);
             setkilled(p);
             break;
           }
-          mappages(p->pagetable, page_va, (uint64)m, PGSIZE, perm);
-          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+          iunlock(f->ip);
+          mappages(p->pagetable, page_va, PGSIZE, (uint64)m, perm);
           p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
         }
         break;
       }
     }
-    release(&mmap_lock);
+    if (!lock_released)
+      release(&mmap_lock);
     if (!found) {
       // lazy allocation for heap
       if (va < p->sz) {

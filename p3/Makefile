@@ -146,7 +146,6 @@ UPROGS=\
 	$U/_forphan\
 	$U/_dorphan\
 	$U/_mytest\
-	$U/_p3test\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
