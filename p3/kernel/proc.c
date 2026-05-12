@@ -212,6 +212,8 @@ freeproc(struct proc *p)
             *pte = 0;
           }
         }
+        if (mmap_areas[i].f)
+          fileclose(mmap_areas[i].f);
         for (int j = i; j < mmap_area_count - 1; j++) {
           mmap_areas[j] = mmap_areas[j + 1];
         }
@@ -381,7 +383,9 @@ kfork(void)
       mmap_areas[mmap_area_count].offset = mmap_areas[i].offset;
       mmap_areas[mmap_area_count].prot = mmap_areas[i].prot;
       mmap_areas[mmap_area_count].flags = mmap_areas[i].flags;
-      mmap_areas[mmap_area_count].fd = mmap_areas[i].fd;
+      mmap_areas[mmap_area_count].f = mmap_areas[i].f;
+      if (mmap_areas[i].f)
+        filedup(mmap_areas[i].f); // 레퍼런스 카운트 증가
       mmap_area_count++;
     }
   }
@@ -568,9 +572,7 @@ scheduler(void)
           best_p = p;
           ear_vdeadline = p->vdeadline;
           continue;
-          // release는 다음 루프에서 best_p가 바뀌거나 루프가 끝날 때
-          // best_p를 찾고 다른 코어가 best_p를 스케줄링할 수 있기 때문에 
-          // release는 여기서 하지 않음
+          // best_p가 바뀌거나 루프가 끝날 때 release를 한다.
         }
       }
       release(&p->lock);
@@ -1085,7 +1087,7 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
   mmap_areas[mmap_area_count].flags = flags;
   mmap_areas[mmap_area_count].offset = offset;
   mmap_areas[mmap_area_count].p = p;
-  mmap_areas[mmap_area_count].fd = fd;
+  mmap_areas[mmap_area_count].f = (flags & MAP_ANONYMOUS) ? 0 : filedup(p->ofile[fd]);
   mmap_area_count++;
   release(&mmap_lock);
   return MMAP_BASE + addr;
@@ -1100,7 +1102,7 @@ munmap(uint64 addr)
   if (addr < MMAP_BASE) {
     return -1;
   }
-  addr -= MMAP_BASE; // convert to offset from MMAP_BASE
+  addr -= MMAP_BASE;
   struct proc* p = myproc();
   acquire(&mmap_lock);
   for (int i=0; i<mmap_area_count; i++) {
@@ -1112,7 +1114,8 @@ munmap(uint64 addr)
           uvmunmap(p->pagetable, va, 1, 1);
         }
       }
-      // remove from mmap_areas
+      if (mmap_areas[i].f)
+        fileclose(mmap_areas[i].f);
       for (int j = i; j < mmap_area_count - 1; j++) {
         mmap_areas[j] = mmap_areas[j + 1];
       }

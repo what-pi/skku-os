@@ -107,28 +107,27 @@ usertrap(void)
           int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
           p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
         } else {
-          // file-backed page
+          // file-mapped page
           if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
-            // write to read-only page
             printf("usertrap(): write to read-only page pid=%d, va=0x%lx\n", p->pid, r_stval());
             setkilled(p);
             break;
           }
           if ((ma->prot & PROT_READ) == 0) {
-            // read from non-readable page
             printf("usertrap(): read from non-readable page pid=%d, va=0x%lx\n", p->pid, r_stval());
             setkilled(p);
             break;
           }
-          struct file *f = ma->p->ofile[ma->fd];
-          uint64 page_va = (uint64)va;
+          struct file *f = ma->f;
+          uint64 page_va = (uint64)va; // ?
           int perm = PTE_U | PTE_V;
           if (ma->prot & PROT_READ) perm |= PTE_R;
           if (ma->prot & PROT_WRITE) perm |= PTE_W;
           int page_offset = ma->offset + (page_va - (ma->addr + MMAP_BASE));
           int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
 
-          // Release spinlock before acquiring ilock (sleeplock)
+          // 데드락 방지
+          // spin_lock을 hold한채로 sleep_lock을 hold할 수 있음
           release(&mmap_lock);
           lock_released = 1;
 

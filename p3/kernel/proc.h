@@ -127,6 +127,6 @@ struct mmap_area {
   int offset;
   int prot;
   int flags;
-  int fd;
-  struct proc* p;  // the process with this mmap_area
+  struct file *f;
+  struct proc* p;
 };
