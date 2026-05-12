@@ -19,6 +19,7 @@ void kernelvec();
 
 extern int devintr();
 extern struct mmap_area mmap_areas[NMMAP];
+extern struct spinlock mmap_lock;
 
 void
 trapinit(void)
@@ -81,80 +82,87 @@ usertrap(void)
       // mmap page fault handler
       uint64 va = PGROUNDDOWN(fault_va);
       int found = 0;
+      acquire(&mmap_lock);
       for (int i = 0; i < NMMAP; i++) {
-        acquire(&mmap_areas[i].lock);
-        if (!mmap_areas[i].used || mmap_areas[i].p != p) {
-          release(&mmap_areas[i].lock);
+        if (!mmap_areas[i].used || mmap_areas[i].p != p)
           continue;
-        }
         struct mmap_area *ma = &mmap_areas[i];
-        if (va >= ma->addr + MMAP_BASE && va < ma->addr + ma->length + MMAP_BASE) {
-          found = 1;
-          if ((ma->prot & PROT_READ) == 0 && r_scause() == 13) {
-            printf("usertrap(): read from non-readable page pid=%d, va=0x%lx\n",
-                   p->pid, fault_va);
-            release(&ma->lock);
-            setkilled(p);
-            break;
-          }
-          if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
-            printf("usertrap(): write to read-only page pid=%d, va=0x%lx\n",
-                   p->pid, fault_va);
-            release(&ma->lock);
-            setkilled(p);
-            break;
-          }
-          if (ma->flags & MAP_ANONYMOUS) {
-            // anonymous page
-            int perm = PTE_U | PTE_V;
-            if (ma->prot & PROT_READ) perm |= PTE_R;
-            if (ma->prot & PROT_WRITE) perm |= PTE_W;
-            char* m;
-            if ((m = kalloc()) == 0) {
-              printf("usertrap(): kalloc failed pid=%d\n", p->pid);
-              release(&ma->lock);
-              setkilled(p);
-              break;
-            }
-            memset(m, 0, PGSIZE);
-            mappages(p->pagetable, va, PGSIZE, (uint64)m, perm);
-            int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
-            p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
-          } else {
-            // file-mapped page
-            struct file *f = ma->f;
-            int perm = PTE_U | PTE_V;
-            if (ma->prot & PROT_READ) perm |= PTE_R;
-            if (ma->prot & PROT_WRITE) perm |= PTE_W;
-            int page_offset = ma->offset + (va - (ma->addr + MMAP_BASE));
-            int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
-            // 데드락 방지
-            release(&ma->lock);
-
-            char* m;
-            if ((m = kalloc()) == 0) {
-              printf("usertrap(): kalloc failed pid=%d\n", p->pid);
-              setkilled(p);
-              break;
-            }
-            memset(m, 0, PGSIZE);
-            ilock(f->ip);
-            if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) <= 0) {
-              iunlock(f->ip);
-              kfree(m);
-              printf("usertrap(): readi failed pid=%d\n", p->pid);
-              setkilled(p);
-              break;
-            }
-            iunlock(f->ip);
-            mappages(p->pagetable, va, PGSIZE, (uint64)m, perm);
-            p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
-            continue;
-          }
-          release(&ma->lock);
+        if (va < ma->addr + MMAP_BASE || va >= ma->addr + ma->length + MMAP_BASE)
+          continue;
+        
+        found = 1;
+        if ((ma->prot & PROT_READ) == 0 && r_scause() == 13) {
+          printf("usertrap(): read from non-readable page pid=%d, va=0x%lx\n",
+                 p->pid, fault_va);
+          release(&mmap_lock);
+          setkilled(p);
           break;
         }
-        release(&mmap_areas[i].lock);
+        if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
+          printf("usertrap(): write to read-only page pid=%d, va=0x%lx\n",
+                 p->pid, fault_va);
+          release(&mmap_lock);
+          setkilled(p);
+          break;
+        }
+        if (ma->flags & MAP_ANONYMOUS) {
+          int perm = PTE_U | PTE_V;
+          if (ma->prot & PROT_READ) perm |= PTE_R;
+          if (ma->prot & PROT_WRITE) perm |= PTE_W;
+          char* m;
+          if ((m = kalloc()) == 0) {
+            printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+            release(&mmap_lock);
+            setkilled(p);
+            break;
+          }
+          memset(m, 0, PGSIZE);
+          if (mappages(p->pagetable, va, PGSIZE, (uint64)m, perm) != 0) {
+            kfree(m);
+            printf("usertrap(): mappages failed (anon) pid=%d\n", p->pid);
+            release(&mmap_lock);
+            setkilled(p);
+            break;
+          }
+          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+          p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
+          release(&mmap_lock);
+          break;
+        } else {
+          // file-mapped
+          struct file *f = ma->f;
+          int perm = PTE_U | PTE_V;
+          if (ma->prot & PROT_READ) perm |= PTE_R;
+          if (ma->prot & PROT_WRITE) perm |= PTE_W;
+          int page_offset = ma->offset + (va - (ma->addr + MMAP_BASE));
+          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+          release(&mmap_lock);
+
+          char* m;
+          if ((m = kalloc()) == 0) {
+            printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+            setkilled(p);
+            break;
+          }
+          memset(m, 0, PGSIZE);
+          ilock(f->ip);
+          if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) <= 0) {
+            iunlock(f->ip);
+            kfree(m);
+            printf("usertrap(): readi failed pid=%d\n", p->pid);
+            setkilled(p);
+            break;
+          }
+          iunlock(f->ip);
+          if (mappages(p->pagetable, va, PGSIZE, (uint64)m, perm) != 0) {
+            kfree(m);
+            printf("usertrap(): mappages failed (file) pid=%d\n", p->pid);
+            setkilled(p);
+            break;
+          }
+          p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
+          break;
+        }
       }
       if (!found) {
         printf("usertrap(): invalid mmap access pid=%d, va=0x%lx\n", p->pid, fault_va);

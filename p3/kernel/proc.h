@@ -119,10 +119,10 @@ struct proc {
   int remaintc;                // milli tick
   uint64 runtime;
   uint64 mmap_top;             // the top of mmap area
+  int mmap_count;              // the count of mmap area
 };
 
 struct mmap_area {
-  struct spinlock lock;
   int used;              // 0: unused, 1: used
   uint64 addr;
   int length;

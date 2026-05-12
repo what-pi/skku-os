@@ -56,6 +56,7 @@ uint64 weight_inv_32[40] = {
 };
 
 struct mmap_area mmap_areas[NMMAP];
+struct spinlock mmap_lock;
 
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
@@ -87,8 +88,8 @@ procinit(void)
       p->state = UNUSED;
       p->kstack = KSTACK((int) (p - proc));
   }
+  initlock(&mmap_lock, "mmap");
   for(int i = 0; i < NMMAP; i++) {
-      initlock(&mmap_areas[i].lock, "mmap_area");
       mmap_areas[i].used = 0;
   }
 }
@@ -204,8 +205,8 @@ freeproc(struct proc *p)
   if(p->pagetable) {
     struct file *fclose_list[NMMAP];
     int fclose_count = 0;
+    acquire(&mmap_lock);
     for (int i = 0; i < NMMAP; i++) {
-      acquire(&mmap_areas[i].lock);
       if (mmap_areas[i].used && mmap_areas[i].p == p) {
         for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
           uint64 va = MMAP_BASE + mmap_areas[i].addr + j * PGSIZE;
@@ -221,8 +222,8 @@ freeproc(struct proc *p)
         mmap_areas[i].f = 0;
         mmap_areas[i].used = 0;
       }
-      release(&mmap_areas[i].lock);
     }
+    release(&mmap_lock);
     // mmap 홀드한 채로 자지 않기 위해
     for (int i = 0; i < fclose_count; i++)
       fileclose(fclose_list[i]);
@@ -240,6 +241,7 @@ freeproc(struct proc *p)
   p->xstate = 0;
   p->state = UNUSED;
   p->mmap_top = 0;
+  p->mmap_count = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -376,36 +378,46 @@ kfork(void)
   np->vruntime = p->vruntime;
   np->vdeadline = np->vruntime + (((uint64)BASE_MTC * np->inv_weight) >> 22);
   // eligible은 scheduler()에서 계산
+  
+  acquire(&mmap_lock);
+  // 빈 슬롯 개수 확인
+  int free_slots = 0;
+  for (int i = 0; i < NMMAP; i++) {
+    if (!mmap_areas[i].used)
+      free_slots++;
+  }
+
+  if (free_slots < p->mmap_count) {
+    release(&mmap_lock);
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
 
   for (int i = 0; i < NMMAP; i++) {
-    acquire(&mmap_areas[i].lock);
-    if (mmap_areas[i].used && mmap_areas[i].p->pid == p->pid) {
+    if (mmap_areas[i].used && mmap_areas[i].p == p) {
+      // 빈 슬롯 찾기
       struct mmap_area *newma = 0;
       for (int k = 0; k < NMMAP; k++) {
-        if (k == i) continue;
-        acquire(&mmap_areas[k].lock);
         if (!mmap_areas[k].used) {
           newma = &mmap_areas[k];
           break;
         }
-        release(&mmap_areas[k].lock);
       }
-      if (newma) {
-        newma->used = 1;
-        newma->p = np;
-        newma->addr = mmap_areas[i].addr;
-        newma->length = mmap_areas[i].length;
-        newma->offset = mmap_areas[i].offset;
-        newma->prot = mmap_areas[i].prot;
-        newma->flags = mmap_areas[i].flags;
-        newma->f = mmap_areas[i].f;
-        if (mmap_areas[i].f)
-          filedup(mmap_areas[i].f); // 레퍼런스 카운트 증가
-        release(&newma->lock);
-      }
+      newma->used = 1;
+      newma->p = np;
+      newma->addr = mmap_areas[i].addr;
+      newma->length = mmap_areas[i].length;
+      newma->offset = mmap_areas[i].offset;
+      newma->prot = mmap_areas[i].prot;
+      newma->flags = mmap_areas[i].flags;
+      newma->f = mmap_areas[i].f;
+      if (mmap_areas[i].f)
+        filedup(mmap_areas[i].f);
+      np->mmap_count++;
     }
-    release(&mmap_areas[i].lock);
   }
+  release(&mmap_lock);
 
   pid = np->pid;
 
@@ -1026,110 +1038,97 @@ waitpid(int pid)
 int
 mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset) 
 {
-  if (addr % PGSIZE != 0 ) {
+  if (addr % PGSIZE != 0 || length % PGSIZE != 0 || length == 0)
     return 0;
-  }
-  if (length % PGSIZE != 0 ) {
-    return 0;
-  }
-  if (length == 0) {
-    return 0;
-  }
-  
+
+  acquire(&mmap_lock);
   struct mmap_area *ma = 0;
   for (int i = 0; i < NMMAP; i++) {
-    acquire(&mmap_areas[i].lock);
     if (!mmap_areas[i].used) {
       ma = &mmap_areas[i];
+      ma->used = 1; // 예약
+      ma->p = 0;    // fork / munmap가 잘못 스캔하지 않도록
       break;
     }
-    release(&mmap_areas[i].lock);
   }
-  if (ma == 0) {
-    return 0; // 슬롯 없음
+  if (!ma) {
+    release(&mmap_lock);
+    return 0;
+  }
+  release(&mmap_lock);
+
+  struct proc *p = myproc();
+  struct file *f = 0;
+  int n = length / PGSIZE;
+
+  if (flags & MAP_ANONYMOUS) {
+    if (fd != -1 || offset != 0)
+      goto fail;
+  } else {
+    if (fd < 0 || fd >= NOFILE || p->ofile[fd] == 0)
+      goto fail;
+    f = p->ofile[fd];
+    if ((prot & PROT_WRITE) && !f->writable)
+      goto fail;
+    if ((prot & PROT_READ) && !f->readable)
+      goto fail;
   }
 
-  int n = length / PGSIZE;
-  struct proc* p = myproc();
-  if (flags & MAP_ANONYMOUS) {
-    // anonymous mapping
-    if (fd != -1 || offset != 0) {
-      release(&ma->lock);
-      return 0;
-    }
-    if (flags & MAP_POPULATE) {
-      int perm = PTE_U | PTE_V;
-      if (prot & PROT_READ) perm |= PTE_R;
-      if (prot & PROT_WRITE) perm |= PTE_W;
-      for (int i=0; i<n; i++) {
-        char* m;
-        if ((m = kalloc()) == 0) {
-          // todo: unmap previously mapped pages
-          release(&ma->lock);
-          return 0;
-        }
-        memset(m, 0, PGSIZE);
-        mappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, PGSIZE, (uint64)m, perm);
-      }
-      int new_mmap_top = MMAP_BASE + addr + length;
-      p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
-    } else {
-      // lazy
-    }
-  } else {
-    // file mapped
-    if (fd < 0 || fd >= NOFILE || p->ofile[fd] == 0) {
-      release(&ma->lock);
-      return 0;
-    }
-    struct file *f = p->ofile[fd];
-    if (prot & PROT_WRITE && (f->writable == 0)) {
-      release(&ma->lock);
-      return 0;
-    }
-    if (prot & PROT_READ && (f->readable == 0)) {
-      release(&ma->lock);
-      return 0;
-    }
-    if (flags & MAP_POPULATE) {
-      int perm = PTE_U | PTE_V;
-      if (prot & PROT_READ) perm |= PTE_R;
-      if (prot & PROT_WRITE) perm |= PTE_W;
-      // 락 들고 자면 안돼
-      release(&ma->lock);
-      for (int i=0; i<n; i++) {
-        char* m;
-        if ((m = kalloc()) == 0) {
-          // todo: 원자성
-          return 0;
-        }
-        memset(m, 0, PGSIZE);
+  if (flags & MAP_POPULATE) {
+    int perm = PTE_U | PTE_V;
+    if (prot & PROT_READ)  perm |= PTE_R;
+    if (prot & PROT_WRITE) perm |= PTE_W;
+    int mapped = 0;
+    for (int i = 0; i < n; i++) {
+      char *m = kalloc();
+      if (!m)
+        goto rollback;
+      memset(m, 0, PGSIZE);
+      if (!(flags & MAP_ANONYMOUS)) {
         ilock(f->ip);
-        if (readi(f->ip, 0, (uint64)m, offset + i*PGSIZE, PGSIZE) <= 0) {
+        if (readi(f->ip, 0, (uint64)m, offset + i * PGSIZE, PGSIZE) <= 0) {
           iunlock(f->ip);
           kfree(m);
-          return 0;
+          goto rollback;
         }
         iunlock(f->ip);
-        mappages(p->pagetable, MMAP_BASE + addr + i*PGSIZE, PGSIZE, (uint64)m, perm);
       }
-      int new_mmap_top = MMAP_BASE + addr + length;
-      p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
-      acquire(&ma->lock);
-    } else {
-      // lazy
+      if (mappages(p->pagetable, MMAP_BASE + addr + i * PGSIZE, PGSIZE, (uint64)m, perm) != 0) {
+        kfree(m);
+        goto rollback;
+      }
+      mapped++;
+      continue;
+
+      rollback:
+        // 이미 매핑된 페이지들 해제
+        for (int j = 0; j < mapped; j++) {
+          uint64 va = MMAP_BASE + addr + j * PGSIZE;
+          uvmunmap(p->pagetable, va, 1, 1);
+        }
+        goto fail;
     }
+    uint64 new_top = MMAP_BASE + addr + length;
+    if (new_top > p->mmap_top)
+      p->mmap_top = new_top;
   }
-  ma->used = 1;
+
   ma->addr = addr;
   ma->length = length;
   ma->prot = prot;
   ma->flags = flags;
   ma->offset = offset;
   ma->p = p;
-  ma->f = (flags & MAP_ANONYMOUS) ? 0 : filedup(p->ofile[fd]);
-  release(&ma->lock);
+  ma->f = (flags & MAP_ANONYMOUS) ? 0 : filedup(f);
+  p->mmap_count++;
+
   return MMAP_BASE + addr;
+
+fail:
+  acquire(&mmap_lock);
+  ma->used = 0;
+  release(&mmap_lock);
+  return 0;
 }
 
 int 
@@ -1143,8 +1142,8 @@ munmap(uint64 addr)
   }
   addr -= MMAP_BASE;
   struct proc* p = myproc();
+  acquire(&mmap_lock);
   for (int i = 0; i < NMMAP; i++) {
-    acquire(&mmap_areas[i].lock);
     if (mmap_areas[i].used && mmap_areas[i].p == p && mmap_areas[i].addr == addr) {
       for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
         uint64 va = MMAP_BASE + addr + j * PGSIZE;
@@ -1157,14 +1156,15 @@ munmap(uint64 addr)
       struct file *f = mmap_areas[i].f;
       mmap_areas[i].f = 0;
       mmap_areas[i].used = 0;
-      release(&mmap_areas[i].lock);
-      // mmap 홀드한 채로 자지 않기 위해
+      p->mmap_count--;
+      release(&mmap_lock);
+      // 락 해제 후 sleep
       if (f)
         fileclose(f);
       return 1;
     }
-    release(&mmap_areas[i].lock);
   }
+  release(&mmap_lock);
   return -1;
 }
 
