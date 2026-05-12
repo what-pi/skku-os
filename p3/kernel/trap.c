@@ -18,9 +18,7 @@ extern char trampoline[], uservec[];
 void kernelvec();
 
 extern int devintr();
-extern struct mmap_area mmap_areas[64];
-extern struct spinlock mmap_lock;
-extern int mmap_area_count;
+extern struct mmap_area mmap_areas[NMMAP];
 
 void
 trapinit(void)
@@ -74,103 +72,102 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if(r_scause() == 15 || r_scause() == 13) {
-    // page fault on lazily-allocated page
-    uint64 va = PGROUNDDOWN(r_stval());
-    int found = 0;
-    int lock_released = 0;
-    acquire(&mmap_lock);
-    for (int i = 0; i < mmap_area_count; i++) {
-      struct mmap_area *ma = &mmap_areas[i];
-      if (ma->p == p && va >= ma->addr + MMAP_BASE && va < ma->addr + ma->length + MMAP_BASE) {
-        found = 1;
-        if (ma->flags & MAP_ANONYMOUS) {
-          // anonymous page
-          if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
-            // write fault on a read-only anonymous mapping
-            printf("usertrap(): write to read-only anon page pid=%d, va=0x%lx\n", p->pid, r_stval());
-            setkilled(p);
-            break;
-          }
-          uint64 page_va = (uint64)va;
-          int perm = PTE_U | PTE_V;
-          if (ma->prot & PROT_READ) perm |= PTE_R;
-          if (ma->prot & PROT_WRITE) perm |= PTE_W;
-          char* m;
-          if ((m = kalloc()) == 0) {
-            printf("usertrap(): kalloc failed pid=%d\n", p->pid);
-            setkilled(p);
-            break;
-          }
-          memset(m, 0, PGSIZE);
-          mappages(p->pagetable, page_va, PGSIZE, (uint64)m, perm);
-          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
-          p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
-        } else {
-          // file-mapped page
-          if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
-            printf("usertrap(): write to read-only page pid=%d, va=0x%lx\n", p->pid, r_stval());
-            setkilled(p);
-            break;
-          }
-          if ((ma->prot & PROT_READ) == 0) {
-            printf("usertrap(): read from non-readable page pid=%d, va=0x%lx\n", p->pid, r_stval());
-            setkilled(p);
-            break;
-          }
-          struct file *f = ma->f;
-          uint64 page_va = (uint64)va; // ?
-          int perm = PTE_U | PTE_V;
-          if (ma->prot & PROT_READ) perm |= PTE_R;
-          if (ma->prot & PROT_WRITE) perm |= PTE_W;
-          int page_offset = ma->offset + (page_va - (ma->addr + MMAP_BASE));
-          int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+  } else if (r_scause() == 15 || r_scause() == 13) {
+    uint64 fault_va = r_stval();
 
-          // 데드락 방지
-          // spin_lock을 hold한채로 sleep_lock을 hold할 수 있음
-          release(&mmap_lock);
-          lock_released = 1;
-
-          char* m;
-          if ((m = kalloc()) == 0) {
-            printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+    if (vmfault(p->pagetable, fault_va, (r_scause() == 13) ? 1 : 0) != 0) {
+      // heap page fault handler success
+    } else if (fault_va >= MMAP_BASE) {
+      // mmap page fault handler
+      uint64 va = PGROUNDDOWN(fault_va);
+      int found = 0;
+      for (int i = 0; i < NMMAP; i++) {
+        acquire(&mmap_areas[i].lock);
+        if (!mmap_areas[i].used || mmap_areas[i].p != p) {
+          release(&mmap_areas[i].lock);
+          continue;
+        }
+        struct mmap_area *ma = &mmap_areas[i];
+        if (va >= ma->addr + MMAP_BASE && va < ma->addr + ma->length + MMAP_BASE) {
+          found = 1;
+          if ((ma->prot & PROT_READ) == 0 && r_scause() == 13) {
+            printf("usertrap(): read from non-readable page pid=%d, va=0x%lx\n",
+                   p->pid, fault_va);
+            release(&ma->lock);
             setkilled(p);
             break;
           }
-          memset(m, 0, PGSIZE);
-          ilock(f->ip);
-          if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) <= 0) {
+          if ((ma->prot & PROT_WRITE) == 0 && r_scause() == 15) {
+            printf("usertrap(): write to read-only page pid=%d, va=0x%lx\n",
+                   p->pid, fault_va);
+            release(&ma->lock);
+            setkilled(p);
+            break;
+          }
+          if (ma->flags & MAP_ANONYMOUS) {
+            // anonymous page
+            int perm = PTE_U | PTE_V;
+            if (ma->prot & PROT_READ) perm |= PTE_R;
+            if (ma->prot & PROT_WRITE) perm |= PTE_W;
+            char* m;
+            if ((m = kalloc()) == 0) {
+              printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+              release(&ma->lock);
+              setkilled(p);
+              break;
+            }
+            memset(m, 0, PGSIZE);
+            mappages(p->pagetable, va, PGSIZE, (uint64)m, perm);
+            int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+            p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
+          } else {
+            // file-mapped page
+            struct file *f = ma->f;
+            int perm = PTE_U | PTE_V;
+            if (ma->prot & PROT_READ) perm |= PTE_R;
+            if (ma->prot & PROT_WRITE) perm |= PTE_W;
+            int page_offset = ma->offset + (va - (ma->addr + MMAP_BASE));
+            int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
+            // 데드락 방지: lock을 먼저 release
+            release(&ma->lock);
+
+            char* m;
+            if ((m = kalloc()) == 0) {
+              printf("usertrap(): kalloc failed pid=%d\n", p->pid);
+              setkilled(p);
+              break;
+            }
+            memset(m, 0, PGSIZE);
+            ilock(f->ip);
+            if (readi(f->ip, 0, (uint64)m, page_offset, PGSIZE) <= 0) {
+              iunlock(f->ip);
+              kfree(m);
+              printf("usertrap(): readi failed pid=%d\n", p->pid);
+              setkilled(p);
+              break;
+            }
             iunlock(f->ip);
-            kfree(m);
-            printf("usertrap(): readi failed pid=%d\n", p->pid);
-            setkilled(p);
-            break;
+            mappages(p->pagetable, va, PGSIZE, (uint64)m, perm);
+            p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
+            // lock already released above, skip release below
+            continue;
           }
-          iunlock(f->ip);
-          mappages(p->pagetable, page_va, PGSIZE, (uint64)m, perm);
-          p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
+          release(&ma->lock);
+          break;
         }
-        break;
+        release(&mmap_areas[i].lock);
       }
-    }
-    if (!lock_released)
-      release(&mmap_lock);
-    if (!found) {
-      // lazy allocation for heap
-      if (va < p->sz) {
-        if (vmfault(p->pagetable, va, r_scause() == 13 ? 1 : 0) == 0) {
-          printf("usertrap(): vmfault failed pid=%d\n", p->pid);
-          setkilled(p);
-        }
-      } else {
-        printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
-        printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+      if (!found) {
+        printf("usertrap(): invalid mmap access pid=%d, va=0x%lx\n", p->pid, fault_va);
         setkilled(p);
       }
+    } else {
+      // vmfault failed + below mmap_base
+      printf("usertrap(): heap page fault failed pid=%d, va=0x%lx\n", p->pid, fault_va);
+      setkilled(p);
     }
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
-    printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);
   }
 

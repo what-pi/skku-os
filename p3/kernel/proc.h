@@ -122,6 +122,8 @@ struct proc {
 };
 
 struct mmap_area {
+  struct spinlock lock;
+  int used;              // 0: unused, 1: used
   uint64 addr;
   int length;
   int offset;

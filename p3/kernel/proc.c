@@ -20,7 +20,7 @@ struct proc *initproc;
 
 int nextpid = 1;
 struct spinlock pid_lock;
-struct spinlock mmap_lock;
+
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
@@ -55,8 +55,7 @@ uint64 weight_inv_32[40] = {
     /* 35 */  119304694U,  148102586U,  186738043U,  238609722U,  286331153U
 };
 
-struct mmap_area mmap_areas[64];
-int mmap_area_count = 0;
+struct mmap_area mmap_areas[NMMAP];
 
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
@@ -83,11 +82,14 @@ procinit(void)
   
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
-  initlock(&mmap_lock, "mmap_lock");
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
       p->kstack = KSTACK((int) (p - proc));
+  }
+  for(int i = 0; i < NMMAP; i++) {
+      initlock(&mmap_areas[i].lock, "mmap_area");
+      mmap_areas[i].used = 0;
   }
 }
 
@@ -200,9 +202,9 @@ freeproc(struct proc *p)
   p->trapframe = 0;
 
   if(p->pagetable) {
-    acquire(&mmap_lock);
-    for (int i = 0; i < mmap_area_count; ) {
-      if (mmap_areas[i].p == p) {
+    for (int i = 0; i < NMMAP; i++) {
+      acquire(&mmap_areas[i].lock);
+      if (mmap_areas[i].used && mmap_areas[i].p == p) {
         for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
           uint64 va = MMAP_BASE + mmap_areas[i].addr + j * PGSIZE;
           pte_t *pte = walk(p->pagetable, va, 0);
@@ -214,15 +216,10 @@ freeproc(struct proc *p)
         }
         if (mmap_areas[i].f)
           fileclose(mmap_areas[i].f);
-        for (int j = i; j < mmap_area_count - 1; j++) {
-          mmap_areas[j] = mmap_areas[j + 1];
-        }
-        mmap_area_count--;
-      } else {
-        i++;
+        mmap_areas[i].used = 0;
       }
+      release(&mmap_areas[i].lock);
     }
-    release(&mmap_lock);
   }
 
   if(p->pagetable)
@@ -374,22 +371,35 @@ kfork(void)
   np->vdeadline = np->vruntime + (((uint64)BASE_MTC * np->inv_weight) >> 22);
   // eligible은 scheduler()에서 계산
 
-  acquire(&mmap_lock);
-  for (int i = 0; i < mmap_area_count; i++) {
-    if (mmap_areas[i].p->pid == p->pid) {
-      mmap_areas[mmap_area_count].p = np;
-      mmap_areas[mmap_area_count].addr = mmap_areas[i].addr;
-      mmap_areas[mmap_area_count].length = mmap_areas[i].length;
-      mmap_areas[mmap_area_count].offset = mmap_areas[i].offset;
-      mmap_areas[mmap_area_count].prot = mmap_areas[i].prot;
-      mmap_areas[mmap_area_count].flags = mmap_areas[i].flags;
-      mmap_areas[mmap_area_count].f = mmap_areas[i].f;
-      if (mmap_areas[i].f)
-        filedup(mmap_areas[i].f); // 레퍼런스 카운트 증가
-      mmap_area_count++;
+  for (int i = 0; i < NMMAP; i++) {
+    acquire(&mmap_areas[i].lock);
+    if (mmap_areas[i].used && mmap_areas[i].p->pid == p->pid) {
+      struct mmap_area *newma = 0;
+      for (int k = 0; k < NMMAP; k++) {
+        if (k == i) continue;
+        acquire(&mmap_areas[k].lock);
+        if (!mmap_areas[k].used) {
+          newma = &mmap_areas[k];
+          break;
+        }
+        release(&mmap_areas[k].lock);
+      }
+      if (newma) {
+        newma->used = 1;
+        newma->p = np;
+        newma->addr = mmap_areas[i].addr;
+        newma->length = mmap_areas[i].length;
+        newma->offset = mmap_areas[i].offset;
+        newma->prot = mmap_areas[i].prot;
+        newma->flags = mmap_areas[i].flags;
+        newma->f = mmap_areas[i].f;
+        if (mmap_areas[i].f)
+          filedup(mmap_areas[i].f); // 레퍼런스 카운트 증가
+        release(&newma->lock);
+      }
     }
+    release(&mmap_areas[i].lock);
   }
-  release(&mmap_lock);  
 
   pid = np->pid;
 
@@ -1019,12 +1029,30 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
   if (length == 0) {
     return 0;
   }
+  
+  struct mmap_area *ma = 0;
+  int slot = -1;
+  for (int i = 0; i < NMMAP; i++) {
+    acquire(&mmap_areas[i].lock);
+    if (!mmap_areas[i].used) {
+      ma = &mmap_areas[i];
+      slot = i;
+      break;
+    }
+    release(&mmap_areas[i].lock);
+  }
+  if (ma == 0) {
+    return 0; // 슬롯 없음
+  }
+
   int n = length / PGSIZE;
   struct proc* p = myproc();
   if (flags & MAP_ANONYMOUS) {
     // anonymous mapping
-    if (fd != -1 || offset != 0)
+    if (fd != -1 || offset != 0) {
+      release(&ma->lock);
       return 0;
+    }
     if (flags & MAP_POPULATE) {
       int perm = PTE_U | PTE_V;
       if (prot & PROT_READ) perm |= PTE_R;
@@ -1033,6 +1061,7 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
         char* m;
         if ((m = kalloc()) == 0) {
           // todo: unmap previously mapped pages
+          release(&ma->lock);
           return 0;
         }
         memset(m, 0, PGSIZE);
@@ -1046,13 +1075,16 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
   } else {
     // file mapped
     if (fd < 0 || fd >= NOFILE || p->ofile[fd] == 0) {
+      release(&ma->lock);
       return 0;
     }
     struct file *f = p->ofile[fd];
     if (prot & PROT_WRITE && (f->writable == 0)) {
+      release(&ma->lock);
       return 0;
     }
     if (prot & PROT_READ && (f->readable == 0)) {
+      release(&ma->lock);
       return 0;
     }
     if (flags & MAP_POPULATE) {
@@ -1062,6 +1094,8 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
       for (int i=0; i<n; i++) {
         char* m;
         if ((m = kalloc()) == 0) {
+          // todo: unmap previously mapped pages
+          release(&ma->lock);
           return 0;
         }
         memset(m, 0, PGSIZE);
@@ -1069,6 +1103,7 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
         if (readi(f->ip, 0, (uint64)m, offset + i*PGSIZE, PGSIZE) <= 0) {
           iunlock(f->ip);
           kfree(m);
+          release(&ma->lock);
           return 0;
         }
         iunlock(f->ip);
@@ -1080,16 +1115,15 @@ mmap(uint64 addr, uint64 length, int prot, int flags, int fd, int offset)
       // lazy
     }
   }
-  acquire(&mmap_lock);
-  mmap_areas[mmap_area_count].addr = addr;
-  mmap_areas[mmap_area_count].length = length;
-  mmap_areas[mmap_area_count].prot = prot;
-  mmap_areas[mmap_area_count].flags = flags;
-  mmap_areas[mmap_area_count].offset = offset;
-  mmap_areas[mmap_area_count].p = p;
-  mmap_areas[mmap_area_count].f = (flags & MAP_ANONYMOUS) ? 0 : filedup(p->ofile[fd]);
-  mmap_area_count++;
-  release(&mmap_lock);
+  ma->used = 1;
+  ma->addr = addr;
+  ma->length = length;
+  ma->prot = prot;
+  ma->flags = flags;
+  ma->offset = offset;
+  ma->p = p;
+  ma->f = (flags & MAP_ANONYMOUS) ? 0 : filedup(p->ofile[fd]);
+  release(&ma->lock);
   return MMAP_BASE + addr;
 }
 
@@ -1104,9 +1138,9 @@ munmap(uint64 addr)
   }
   addr -= MMAP_BASE;
   struct proc* p = myproc();
-  acquire(&mmap_lock);
-  for (int i=0; i<mmap_area_count; i++) {
-    if (mmap_areas[i].p == p && mmap_areas[i].addr == addr) {
+  for (int i = 0; i < NMMAP; i++) {
+    acquire(&mmap_areas[i].lock);
+    if (mmap_areas[i].used && mmap_areas[i].p == p && mmap_areas[i].addr == addr) {
       for (int j = 0; j < mmap_areas[i].length / PGSIZE; j++) {
         uint64 va = MMAP_BASE + addr + j * PGSIZE;
         pte_t *pte = walk(p->pagetable, va, 0);
@@ -1116,15 +1150,12 @@ munmap(uint64 addr)
       }
       if (mmap_areas[i].f)
         fileclose(mmap_areas[i].f);
-      for (int j = i; j < mmap_area_count - 1; j++) {
-        mmap_areas[j] = mmap_areas[j + 1];
-      }
-      mmap_area_count--;
-      release(&mmap_lock);
+      mmap_areas[i].used = 0;
+      release(&mmap_areas[i].lock);
       return 1;
     }
+    release(&mmap_areas[i].lock);
   }
-  release(&mmap_lock);
   return -1;
 }
 

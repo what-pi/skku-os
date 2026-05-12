@@ -16,3 +16,4 @@
 #define PROT_WRITE 0x2   // page can be written
 #define MAP_ANONYMOUS 0x1
 #define MAP_POPULATE 0x2
+#define NMMAP 64
