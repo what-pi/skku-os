@@ -128,7 +128,7 @@ usertrap(void)
             if (ma->prot & PROT_WRITE) perm |= PTE_W;
             int page_offset = ma->offset + (va - (ma->addr + MMAP_BASE));
             int new_mmap_top = MMAP_BASE + ma->addr + ma->length;
-            // 데드락 방지: lock을 먼저 release
+            // 데드락 방지
             release(&ma->lock);
 
             char* m;
@@ -149,7 +149,6 @@ usertrap(void)
             iunlock(f->ip);
             mappages(p->pagetable, va, PGSIZE, (uint64)m, perm);
             p->mmap_top = p->mmap_top > new_mmap_top ? p->mmap_top : new_mmap_top;
-            // lock already released above, skip release below
             continue;
           }
           release(&ma->lock);

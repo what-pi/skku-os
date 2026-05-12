@@ -1,101 +1,108 @@
-#include "kernel/types.h"
-#include "kernel/stat.h"
-#include "user/user.h"
+#include "../kernel/types.h"
+#include "../kernel/stat.h"
+#include "user.h"
+#include "../kernel/fcntl.h"
+#include "../kernel/memlayout.h"
+#include "../kernel/param.h"
+#include "../kernel/spinlock.h"
+#include "../kernel/sleeplock.h"
+#include "../kernel/fs.h"
+#include "../kernel/syscall.h"
 
-void cpu_bound_task(int n) {
-  volatile int dummy = 0;
-  for (int i = 0; i < n; i++) {
-    for (int j = 0; j < 10000; j++) {
-      dummy += (i * j) % 100;
-    }
-  }
+#define PGSIZE 4096
+
+void
+chk(int c, const char *t)
+{
+  printf("[%s] %s\n", c ? "OK" : "FAIL", t);
 }
 
+int
+main(int argc, char *argv[])
+{
+  int f0, f1;
+  char *p;
 
-void test_fork_inherit() {
-  int pid = getpid();
-  setnice(pid, 5);
+  printf("=== anon populate ===\n");
+  f0 = freemem();
+  uint64 a1 = mmap(0, PGSIZE * 4, PROT_READ | PROT_WRITE,
+                   MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+  chk(a1 != 0, "mmap");
+  chk(f0 - freemem() >= 4, "alloc");
+  p = (char *)a1;
+  p[0] = 'A';
+  p[PGSIZE] = 'B';
+  chk(p[0] == 'A', "rw");
+  munmap(a1);
+  chk(freemem() >= f0 - 1, "free");
 
-  int child = fork();
-  if (child == 0) {
-    if (getnice(getpid()) != 5) {
-      printf("ERROR: 자식이 부모의 nice 값을 상속받지 못함\n");
-    }
+  printf("\n=== anon lazy ===\n");
+  f0 = freemem();
+  uint64 a2 = mmap(PGSIZE * 4, PGSIZE * 3, PROT_READ | PROT_WRITE,
+                   MAP_ANONYMOUS, -1, 0);
+  chk(f0 - freemem() <= 1, "no alloc");
+  p = (char *)a2;
+  p[0] = 'X';
+  p[PGSIZE] = 'Y';
+  p[PGSIZE * 2] = 'Z';
+  chk(f0 - freemem() >= 3, "faulted");
+  munmap(a2);
+
+  printf("\n=== file populate ===\n");
+  int fd = open("README", O_RDONLY);
+  uint64 a3 = mmap(PGSIZE * 8, PGSIZE, PROT_READ, MAP_POPULATE, fd, 0);
+  chk(a3 != 0, "mmap");
+  char buf[3];
+  read(fd, buf, 3);
+  p = (char *)a3;
+  chk(p[0] == buf[0] && p[1] == buf[1], "content");
+  munmap(a3);
+  close(fd);
+
+  printf("\n=== file lazy ===\n");
+  fd = open("README", O_RDONLY);
+  f0 = freemem();
+  uint64 a4 = mmap(PGSIZE * 12, PGSIZE, PROT_READ, 0, fd, 0);
+  chk(f0 - freemem() <= 1, "no alloc");
+  volatile char t = ((char *)a4)[0];
+  (void)t;
+  chk(f0 - freemem() >= 1, "faulted");
+  munmap(a4);
+  close(fd);
+
+  printf("\n=== fork ===\n");
+  uint64 a5 = mmap(PGSIZE * 16, PGSIZE, PROT_READ | PROT_WRITE,
+                   MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+  p = (char *)a5;
+  p[0] = 'H';
+  if (fork() == 0) {
+    chk(((char *)a5)[0] == 'H', "child");
+    ((char *)a5)[0] = 'Z';
+    munmap(a5);
     exit(0);
-  } else {
-    wait(0);
-    setnice(pid, 20);
-    printf("PASS: 자식이 부모의 nice 값을 상속받음\n\n");
   }
-}
+  int s;
+  wait(&s);
+  chk(p[0] == 'H', "parent ok");
+  munmap(a5);
 
-void test_scheduler_fairness() {
-  printf("EEVDF 스케줄러 Fairness 테스트\n");
+  printf("\n=== errors ===\n");
+  chk(mmap(PGSIZE * 32, PGSIZE, PROT_READ, 0, -1, 0) == 0, "no fd");
+  fd = open("README", O_RDONLY);
+  chk(mmap(PGSIZE * 32, PGSIZE, PROT_READ | PROT_WRITE,
+           MAP_POPULATE, fd, 0) == 0, "prot");
+  close(fd);
+  chk(munmap(0x40000000 + PGSIZE * 60) == -1, "bad addr");
+  chk(mmap(PGSIZE * 32, 0, PROT_READ, MAP_ANONYMOUS, -1, 0) == 0, "zero len");
 
-  int pids[3];
-  int nice_levels[3] = {0, 20, 39};
+  printf("\n=== freemem ===\n");
+  f0 = freemem();
+  uint64 b1 = mmap(0, PGSIZE * 2, PROT_READ | PROT_WRITE,
+                   MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+  f1 = freemem();
+  munmap(b1);
+  chk(freemem() > f1, "freed");
 
-  for (int i = 0; i < 3; i++) {
-    pids[i] = fork();
-    if (pids[i] == 0) {
-      setnice(getpid(), nice_levels[i]);
-      printf("자식 프로세스 PID %d (nice: %d) 시작\n", getpid(), nice_levels[i]);
-
-      if (i == 1) {
-        ps(0);  
-      }
-
-      cpu_bound_task(30000);
-
-      printf("자식 프로세스 PID %d (nice: %d) 완료! \n", getpid(), nice_levels[i]);
-      exit(0);
-    }
-  }
-
-  for (int i = 0; i < 3; i++) {
-    wait(0);
-  }
-  printf("PASS: 0 -> 20 -> 39)\n\n");
-}
-
-void test_io_vs_cpu() {
-  printf("I/O Bound vs CPU Bound 테스트\n");
-  int pid_cpu = fork();
-
-  if (pid_cpu == 0) {
-    setnice(getpid(), 20);
-    cpu_bound_task(10000);
-    printf("[CPU Bound] 연산 완료\n");
-    exit(0);
-  }
-
-  int pid_io = fork();
-  if (pid_io == 0) {
-    setnice(getpid(), 20);
-    for (int i = 0; i < 5; i++) {
-      pause(10);
-      printf("[I/O Bound] 깨어남 (%d/5)\n", i + 1);
-    }
-    printf("[I/O Bound] 완료\n");
-    exit(0);
-  }
-
-  wait(0);
-  wait(0);
-  printf("I/O Bound vs CPU Bound 테스트 완료\n\n");
-}
-
-int main(int argc, char* argv[]) {
-
-  test_fork_inherit();
-  test_scheduler_fairness();
-  test_io_vs_cpu();
-
-  ps(0);
-  for(;;) {
-    pause(1000);
-    cpu_bound_task(300000);
-    ps(0);
-  }
+  printf("\n=== DONE ===\n");
   exit(0);
 }
