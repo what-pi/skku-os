@@ -15,6 +15,10 @@ extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+extern struct spinlock lru_lock;
+extern int num_lru_pages;
+extern char (*swapmark)[CHARMAX];
+extern struct page* page_lru_head;
 
 // Make a direct-map page table for the kernel.
 pagetable_t
@@ -180,6 +184,8 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
   uint64 a;
   pte_t *pte;
+  int blkno;
+  int swapped = 0;
 
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
@@ -187,13 +193,46 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0)
       panic("uvmunmap: walk");
-    if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
+    if((*pte & PTE_V) == 0) {
+      // swap된 페이지인지 확인
+      blkno = *pte >> 10;
+      const int BLKS_PER_PG = PGSIZE / BSIZE;
+
+      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+        panic("uvmunmap: not mapped");
+
+      acquire(&lru_lock);
+      if ((*swapmark)[blkno / 8] & (1L << (blkno % 8))) {
+        (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
+        swapped = 1;
+      } else {
+        release(&lru_lock); // .. 
+        panic("uvmunmap: not mapped");
+      }
+    }
     if(PTE_FLAGS(*pte) == PTE_V)
+      // valid 플래그 밖에 없다면
       panic("uvmunmap: not a leaf");
     if(do_free){
-      uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
+      if (!swapped) {
+        acquire(&lru_lock);
+        struct page* cur = page_lru_head;
+        for (;;) {
+          if (cur->vaddr == va) {
+            cur->next->prev = cur->prev;
+            cur->prev->next = cur->next;
+            release(&lru_lock);
+            break;
+          }
+          cur = cur->next;
+          if (cur == page_lru_head) {
+            release(&lru_lock);
+            panic("uvmunmap: not found in lru list");
+          }
+        }
+        uint64 pa = PTE2PA(*pte);
+        kfree((void*)pa);
+      }
     }
     *pte = 0;
   }
@@ -292,6 +331,7 @@ freewalk(pagetable_t pagetable)
       freewalk((pagetable_t)child);
       pagetable[i] = 0;
     } else if(pte & PTE_V){
+      // pte_v가 살아있는 leaf가 있다.
       panic("freewalk: leaf");
     }
   }
@@ -321,12 +361,43 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uint64 pa, i;
   uint flags;
   char *mem;
+  int blkno;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
-    if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
+    if((*pte & PTE_V) == 0) {
+      // swapout된 페이지인지 확인
+      blkno = *pte >> 10;
+      const int BLKS_PER_PG = PGSIZE / BSIZE;
+
+      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+        // blkno 관련 값이 아님
+        panic("uvmcopy: page not present");
+
+      acquire(&lru_lock);
+      if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
+        release(&lru_lock);
+        panic("uvmcopy: blkno is invalid");
+      }
+      release(&lru_lock);
+      
+      char *m;
+      if ((m = kalloc()) == 0) {
+        printf("uvmcopy: kalloc failed");
+        return -1;
+      }
+      swapread((uint64)m, blkno);
+      *pte |= ((uint64)m) >> 2;  // 12(offset) - 10(flag)
+      *pte |= PTE_V;
+
+      acquire(&lru_lock);
+      lrupush((char*)sz, old);
+      num_lru_pages++;
+      *swapmark[blkno / 8] &= ~(1L << (blkno % 8));
+      release(&lru_lock);
+    }
+
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)

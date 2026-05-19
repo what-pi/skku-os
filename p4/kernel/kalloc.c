@@ -10,9 +10,6 @@
 #include "defs.h"
 #include "fs.h"
 
-#define PGMAX SWAPMAX / (PGSIZE / BSIZE)
-#define CHARMAX PGMAX / 8
-
 void freerange(void *pa_start, void *pa_end);
 
 extern char end[]; // first address after kernel.
@@ -97,7 +94,7 @@ kalloc(void)
   struct run *r;
 
   acquire(&kmem.lock);
-  if (num_free_pages < 0) {
+  while (num_free_pages <= 0) {
     if (swapout() != 0) {
       printf("kalloc: out of memory");
       return 0;

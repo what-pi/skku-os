@@ -53,6 +53,10 @@ struct dinode {
 // Directory is a file containing a sequence of dirent structures.
 #define DIRSIZ 14
 
+// Swap
+#define PGMAX SWAPMAX / (PGSIZE / BSIZE)
+#define CHARMAX PGMAX / 8
+
 struct dirent {
   ushort inum;
   char name[DIRSIZ];

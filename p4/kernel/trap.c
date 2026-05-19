@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h";
 
 struct spinlock tickslock;
 uint ticks;
@@ -17,6 +18,7 @@ void kernelvec();
 extern int devintr();
 extern struct spinlock lru_lock;
 extern int num_lru_pages;
+extern char (*swapmark)[CHARMAX];
 
 void
 trapinit(void)
@@ -71,15 +73,24 @@ usertrap(void)
     // ok
   } else if (r_scause() == 15 || r_scause() == 13) {
     // pagefault
+    uint64 va = PGROUNDDOWN(r_stval());
+    pte_t* pte = walk(p->pagetable, va, 0);
+    int blkno = (*pte) >> 10;
+    acquire(&lru_lock);
+    if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
+      release(&lru_lock);
+      printf("usertrap(): invalid pagefault");
+      setkilled(p);
+      goto err;
+    }
+    release(&lru_lock);
+
     char* m;
     if ((m = kalloc()) == 0) {
       printf("usertrap(): kalloc failed in pagefault handler");
       setkilled(p);
       goto err;
     }
-    uint64 va = PGROUNDDOWN(r_stval());
-    pte_t *pte = walk(p->pagetable, va, 0);
-    int blkno = (*pte) >> 10;
     swapread((uint64)m, blkno);
     *pte |= ((uint64)m) >> 2;  // 12(offset) - 10(flag)
     *pte |= PTE_V;
@@ -87,6 +98,7 @@ usertrap(void)
     acquire(&lru_lock);
     lrupush((char*)va, p->pagetable);
     num_lru_pages++;
+    *swapmark[blkno / 8] &= ~(1L << (blkno % 8));
     release(&lru_lock);
   } else {
       printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(),
@@ -96,7 +108,8 @@ usertrap(void)
     }
 
     err:
-    if (killed(p)) exit(-1);
+    if (killed(p))
+      exit(-1);
 
     // give up the CPU if this is a timer interrupt.
     if (which_dev == 2) yield();
