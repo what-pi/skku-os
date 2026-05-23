@@ -378,9 +378,9 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
         printf("uvmcopy: kalloc failed");
         return -1;
       }
+      // swap-in
       swapread((uint64)m, blkno);
-      int flags = PTE_FLAGS(*pte);
-      *pte = PA2PTE(m) | PTE_V | flags;
+      *pte = PA2PTE(m) | PTE_FLAGS(*pte);
 
       acquire(&lru_lock);
       *swapmark[blkno / 8] &= ~(1L << (blkno % 8));

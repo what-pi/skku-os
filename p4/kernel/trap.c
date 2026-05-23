@@ -70,12 +70,23 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if (r_scause() == 15 || r_scause() == 13) {
+  } else if (r_scause() == 15 || r_scause() == 13 || r_scause() == 12) {
     // pagefault
     uint64 va = PGROUNDDOWN(r_stval());
     pte_t* pte = walk(p->pagetable, va, 0);
+    printf("pf fault: %lx\n", va);
+    printf("pte: %lx\n", *pte);
+    if (pte == 0 || (*pte & PTE_V)) {
+      printf("usertrap(): invalid access");
+      setkilled(p);
+      goto err;
+    }
     int blkno = (*pte) >> 10;
-    
+    const int BLKS_PER_PG = PGSIZE / BSIZE;
+
+    if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+      panic("usertrap(): invalid pagefault");
+
     acquire(&lru_lock);
     if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
       release(&lru_lock);
@@ -86,7 +97,8 @@ usertrap(void)
     }
     // swap space의 pid와 va를 비교할 필요?
     release(&lru_lock);
-    
+
+    // swap-in
     char* m;
     if ((m = kalloc()) == 0) {
       printf("usertrap(): kalloc failed in pagefault handler");
@@ -102,11 +114,10 @@ usertrap(void)
     release(&lru_lock);
     lrupush((uint64)m, (char*)va, p->pagetable);
   } else {
-      printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(),
-             p->pid);
-      printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
-      setkilled(p);
-    }
+    printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+    printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+    setkilled(p);
+  }
 
     err:
     if (killed(p))

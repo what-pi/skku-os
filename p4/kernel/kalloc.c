@@ -213,9 +213,11 @@ int swapout() {
         release(&lru_lock);
 
         swapwrite(pa, i * 8 + j);
-        *pte &= ~PTE_V;
+        uint64 flags = PTE_FLAGS(*pte);
+        flags &= ~PTE_V;
+        flags |= (1L << 9);
+        *pte = (((uint64)i) << 13) | (((uint64)j) << 10) | flags;
         kfree((char*)pa);
-        *pte = (((uint64)i) << 13) | (((uint64)j) << 10) | (*pte & (1L << 10));
         return 0;
       }
     }

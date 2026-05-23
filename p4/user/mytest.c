@@ -11,13 +11,11 @@ void test1() {
 
     int r = 0;
     int w = 0;
-    int bw = 0;
 
     void *ptr;
     swapstat(&r, &w);
 
-    int pid = fork();
-    for (int i=0; i<10000; i++) {
+    for (int i=0; i<30000; i++) {
         ptr = sbrk(4096);
         if (ptr == (void*)-1) {
           printf("sbrk failed at i=%d\n", i);
@@ -29,15 +27,15 @@ void test1() {
           printf("r: %d, w: %d, i: %d\n", r, w, i);
         }
     }
-    if (pid != 0) {
+    // if (pid != 0) {
       printfree();
       printf("==========test1==========\n");
       printf("before r: %d\n", r);
-      printf("%d", *first);
+      printf("first: %d\n", *first);
       swapstat(&r, &w);
       printf("after r: %d\n", r);
       printf("after w: %d\n", w);
-    }
+    // }
 }
 
 
