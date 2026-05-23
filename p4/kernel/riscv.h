@@ -355,6 +355,7 @@ struct page{
 	struct page *prev;
 	pagetable_t  pagetable;
 	char *vaddr;
+  int inlru;
 };
 
 

@@ -66,10 +66,10 @@ void            ramdiskrw(struct buf*);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
-void            lrupush(char* vaddr, pagetable_t ptable);
-void            lruinit(char* vaddr, pagetable_t ptable);
+void            lrupush(uint64 pa, char* vaddr, pagetable_t ptable);
 void            initswap(void);
 int             swapout(void);
+void            printfree(void);
 
 // log.c
 void            initlog(int, struct superblock*);

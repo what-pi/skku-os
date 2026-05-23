@@ -26,8 +26,7 @@ int uptime(void);
 void swapread(const char*, int);
 void swapwrite(const char*, int);
 void swapstat(int*, int*);
-
-
+void printfree(void);
 
 // ulib.c
 int stat(const char*, struct stat*);

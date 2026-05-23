@@ -40,6 +40,7 @@ kinit()
   initlock(&kmem.lock, "kmem");
   initlock(&lru_lock, "lru");
   freerange(end, (void*)PHYSTOP);
+  printf("freepg after freerange: %d\n", num_free_pages);
   initswap();
 }
 
@@ -50,7 +51,6 @@ freerange(void *pa_start, void *pa_end)
   p = (char*)PGROUNDUP((uint64)pa_start);
   for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE) {
     kfree(p);
-    num_free_pages++;
   }
 }
 
@@ -81,7 +81,7 @@ kfree(void *pa)
   acquire(&kmem.lock);
   r->next = kmem.freelist;
   kmem.freelist = r;
-  num_free_pages++;
+  num_free_pages++; // num_free는 kmem 락에 의존
   release(&kmem.lock);
 }
 
@@ -93,14 +93,21 @@ void *
 kalloc(void)
 {
   struct run *r;
+  // int sw = 0;
 
-  acquire(&kmem.lock);
+  // kmem lock이 있어야 정확히 읽을 수 있지만
+  // 락 들고 잘 위험을 막기 위해
+  // 코드가 번거로워지는 관계로
+  // kmem 락을 들지 않는 코드로 수정
   while (num_free_pages <= 0) {
     if (swapout() != 0) {
       printf("kalloc: out of memory");
       return 0;
     }
+    // sw = 1;
   }
+
+  acquire(&kmem.lock);
   r = kmem.freelist;
   if(r) {
     kmem.freelist = r->next;
@@ -108,38 +115,42 @@ kalloc(void)
   }
   release(&kmem.lock);
 
+  // if (sw) {
+  //   printf("kalloc: swapout 성공");
+  // }
+
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
 
 void 
-lrupush (char *vaddr, pagetable_t ptable) 
+lrupush(uint64 pa, char *vaddr, pagetable_t ptable) 
 {
-  // num >= 1
-  uint64 pg = PGROUNDDOWN((uint64) vaddr) / PGSIZE;
+  uint64 pga = pa / PGSIZE;
+  
   acquire(&lru_lock);
-  pages[pg].vaddr = vaddr;
-  pages[pg].pagetable = ptable;
-  pages[pg].prev = page_lru_head->prev;
-  pages[pg].next = page_lru_head;
-  page_lru_head->prev->next = &pages[pg];
-  page_lru_head->prev = &pages[pg];
-  num_lru_pages++;
-  release(&lru_lock);
-}
 
-void 
-lruinit(char *vaddr, pagetable_t ptable)
-{
-  uint64 pg = PGROUNDDOWN((uint64)vaddr) / PGSIZE;
-  acquire(&lru_lock);
-  pages[pg].vaddr = vaddr;
-  pages[pg].pagetable = ptable;
-  pages[pg].prev = &pages[pg];
-  pages[pg].next = &pages[pg];
-  page_lru_head = &pages[pg];
-  last_lru = &pages[pg];
+  if (num_lru_pages < 0)
+    panic("lrupush: num of lru pages is negative");
+
+  if (num_lru_pages == 0) {
+    pages[pga].vaddr = vaddr;
+    pages[pga].pagetable = ptable;
+    pages[pga].prev = &pages[pga];
+    pages[pga].next = &pages[pga];
+    page_lru_head = &pages[pga];
+    last_lru = &pages[pga];
+  } else {
+    // num >= 1
+    pages[pga].vaddr = vaddr;
+    pages[pga].pagetable = ptable;
+    pages[pga].prev = page_lru_head->prev;
+    pages[pga].next = page_lru_head;
+    page_lru_head->prev->next = &pages[pga];
+    page_lru_head->prev = &pages[pga];
+  }
+  pages[pga].inlru = 1;
   num_lru_pages++;
   release(&lru_lock);
 }
@@ -151,16 +162,26 @@ int swapout() {
     return -1;
   }
   pte_t *pte;
+  uint64 pa;
   for (;;) {
     last_lru = last_lru->next;
-    pte = walk(last_lru->pagetable, (uint64) last_lru->vaddr, 0);
+    if (!last_lru->inlru) {
+      panic("swapout: inlru flag is not valid");
+    }
+    pte = walk(last_lru->pagetable, (uint64)last_lru->vaddr, 0);
+    if ((uint64) pte == 0 || !(*pte & PTE_V)) {
+      panic("swapout: pte is null pointer or not valid");
+    }
+    pa = PTE2PA(*pte);
+    if (&pages[pa / PGSIZE] != last_lru) {
+      panic("swapout: pa is not correct with lru's va");
+    }
     if (*pte & PTE_A) {
       *pte &= ~PTE_A;
     } else {
       break;
     }
   }
-  uint64 ptr = (uint64) last_lru->vaddr;
   // block search
   for (int i = 0; i < CHARMAX; i++) {
     for (int j=0; j<8; j++) {
@@ -168,12 +189,12 @@ int swapout() {
         (*swapmark)[i] |= (1L << j);
         last_lru->prev->next = last_lru->next;
         last_lru->next->prev = last_lru->prev;
+        last_lru->inlru = 0;
         num_lru_pages--;
         release(&lru_lock);
 
-        swapwrite(ptr, i * 8 + j);
+        swapwrite(pa, i * 8 + j);
         *pte &= ~PTE_V;
-        uint64 pa = PTE2PA(*pte);
         kfree((char*)pa);
         *pte = (((uint64)i) << 13) | (((uint64)j) << 10) | (*pte & (1L << 10));
         return 0;
@@ -182,4 +203,8 @@ int swapout() {
   }
   release(&lru_lock);
   return -1;
+}
+
+void printfree() {
+    printf("freepg: %d\n", num_free_pages);
 }

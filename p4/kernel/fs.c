@@ -700,7 +700,7 @@ nameiparent(char *path, char *name)
 
 // pa4: swapread
 void
-swapread(uint64 ptr, int blkno)
+swapread(uint64 pptr, int blkno)
 {
   struct buf *bp;
   int i;
@@ -712,15 +712,18 @@ swapread(uint64 ptr, int blkno)
   for(i = 0; i < BLKS_PER_PG; i++){
     nr_sectors_read++;
     bp = bread(0, SWAPBASE + BLKS_PER_PG * blkno + i);
-    if(either_copyout(1, ptr + i * BSIZE, bp->data, BSIZE) == -1)
-      panic("swapread: either_copyout failed");
+    memmove((char *) (pptr + i * BSIZE), bp->data, BSIZE);
     brelse(bp);
   }
 }
 
+// 않이
+// swapout을 요청한 프로세스와
+// swapout 당하는 메모리의 주인 프로세스는 다르잖아
+// 애초에 왜 virtual adress로 인자를 받아
 // pa4: swapwrite
 void
-swapwrite(uint64 ptr, int blkno)
+swapwrite(uint64 pptr, int blkno)
 {
   struct buf *bp;
   int i;
@@ -732,8 +735,7 @@ swapwrite(uint64 ptr, int blkno)
   for(i = 0; i < BLKS_PER_PG; i++){
     nr_sectors_write++;
     bp = bread(0, SWAPBASE + BLKS_PER_PG * blkno + i);
-    if(either_copyin(bp->data, 1, ptr + i * BSIZE, BSIZE) == -1)
-      panic("swapwrite: either_copyin failed");
+    memmove(bp->data, (char *)(pptr + i * BSIZE), BSIZE);
     bwrite(bp);
     brelse(bp);
   }

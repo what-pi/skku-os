@@ -15,6 +15,7 @@ extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+extern struct page pages[PHYSTOP / PGSIZE];
 extern struct spinlock lru_lock;
 extern int num_lru_pages;
 extern char (*swapmark)[CHARMAX];
@@ -200,39 +201,31 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 
       if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
         panic("uvmunmap: not mapped");
-
+      
       acquire(&lru_lock);
       if ((*swapmark)[blkno / 8] & (1L << (blkno % 8))) {
         (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
         swapped = 1;
       } else {
-        release(&lru_lock); // .. 
         panic("uvmunmap: not mapped");
       }
+      release(&lru_lock);
     }
-    if(PTE_FLAGS(*pte) == PTE_V)
+    if(PTE_FLAGS(*pte) == PTE_V) {
       // valid 플래그 밖에 없다면
       panic("uvmunmap: not a leaf");
+    }
     if(do_free){
       if (!swapped) {
+        uint64 pa = PTE2PA(*pte);     
         acquire(&lru_lock);
-        struct page* cur = page_lru_head;
-        for (;;) {
-          if ((uint64) cur->vaddr == va) {
-            cur->next->prev = cur->prev;
-            cur->prev->next = cur->next;
-            release(&lru_lock);
-            break;
-          }
-          cur = cur->next;
-          if (cur == page_lru_head) {
-            release(&lru_lock);
-            // panic("uvmunmap: not found in lru list");
-            // 유저에게 할당된 페이지가 아닐 수 있다.
-            break;
-          }
+        struct page *target = &pages[pa / PGSIZE]; // pa also page-aligned
+        if (target->inlru) {
+          target->inlru = 0;
+          target->next->prev = target->prev;
+          target->prev->next = target->next;
         }
-        uint64 pa = PTE2PA(*pte);
+        release(&lru_lock);
         kfree((void*)pa);
       }
     }
@@ -267,8 +260,6 @@ uvmfirst(pagetable_t pagetable, uchar *src, uint sz)
   memset(mem, 0, PGSIZE);
   mappages(pagetable, 0, PGSIZE, (uint64)mem, PTE_W|PTE_R|PTE_X|PTE_U);
   memmove(mem, src, sz);
-
-  lruinit(mem, pagetable);
 }
 
 // Allocate PTEs and physical memory to grow process from oldsz to
@@ -296,7 +287,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
-    lrupush(mem, pagetable);
+    lrupush((uint64)mem, (char *)a, pagetable);
   }
   return newsz;
 }
@@ -372,32 +363,29 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       // swapout된 페이지인지 확인
       blkno = *pte >> 10;
       const int BLKS_PER_PG = PGSIZE / BSIZE;
-
-      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG) {
         // blkno 관련 값이 아님
         panic("uvmcopy: page not present");
-
+      }
       acquire(&lru_lock);
       if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
-        release(&lru_lock);
         panic("uvmcopy: blkno is invalid");
       }
       release(&lru_lock);
-      
       char *m;
       if ((m = kalloc()) == 0) {
         printf("uvmcopy: kalloc failed");
         return -1;
       }
       swapread((uint64)m, blkno);
-      *pte |= ((uint64)m) >> 2;  // 12(offset) - 10(flag)
+      *pte |= PA2PTE(m);
       *pte |= PTE_V;
+      lrupush((uint64)m, (char*)i, old);
 
       acquire(&lru_lock);
-      lrupush((char*)sz, old);
-      num_lru_pages++;
       *swapmark[blkno / 8] &= ~(1L << (blkno % 8));
       release(&lru_lock);
+      
     }
 
     pa = PTE2PA(*pte);
@@ -409,7 +397,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       kfree(mem);
       goto err;
     }
-    lrupush(mem, new);
+    lrupush((uint64)mem, (char *)i, new);
   }
   return 0;
 

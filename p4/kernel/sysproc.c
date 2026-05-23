@@ -91,3 +91,9 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64 sys_printfree(void) { 
+  // kmem 락 필요하지만..
+  printfree();
+  return 0;
+}

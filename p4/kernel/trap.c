@@ -76,15 +76,17 @@ usertrap(void)
     uint64 va = PGROUNDDOWN(r_stval());
     pte_t* pte = walk(p->pagetable, va, 0);
     int blkno = (*pte) >> 10;
+    
     acquire(&lru_lock);
     if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
       release(&lru_lock);
+      
       printf("usertrap(): invalid pagefault");
       setkilled(p);
       goto err;
     }
     release(&lru_lock);
-
+    
     char* m;
     if ((m = kalloc()) == 0) {
       printf("usertrap(): kalloc failed in pagefault handler");
@@ -92,14 +94,13 @@ usertrap(void)
       goto err;
     }
     swapread((uint64)m, blkno);
-    *pte |= ((uint64)m) >> 2;  // 12(offset) - 10(flag)
-    *pte |= PTE_V;
+    int flags = PTE_FLAGS(*pte);
+    *pte = PA2PTE(m) | PTE_V | flags;
 
     acquire(&lru_lock);
-    lrupush((char*)va, p->pagetable);
-    num_lru_pages++;
-    *swapmark[blkno / 8] &= ~(1L << (blkno % 8));
+    (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
     release(&lru_lock);
+    lrupush((uint64)m, (char*)va, p->pagetable);
   } else {
       printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(),
              p->pid);
