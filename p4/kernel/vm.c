@@ -123,8 +123,40 @@ walkaddr(pagetable_t pagetable, uint64 va)
   pte = walk(pagetable, va, 0);
   if(pte == 0)
     return 0;
-  if((*pte & PTE_V) == 0)
-    return 0;
+  if((*pte & PTE_V) == 0) {
+    if (*pte & PTE_S) {
+      int blkno = (*pte) >> 10;
+      const int BLKS_PER_PG = PGSIZE / BSIZE;
+
+      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+        panic("walkaddr(): invalid blkno");
+
+      acquire(&lru_lock);
+      if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8))))
+        panic("walkaddr(): swapmark is empty");
+      // swap space의 pid와 va를 비교할 필요?
+      release(&lru_lock);
+
+      // swap-in
+      char* m;
+      if ((m = kalloc()) == 0) {
+        printf("usertrap(): kalloc failed in walkaddr");
+        return 0;
+      }
+      swapread((uint64)m, blkno);
+      int flags = PTE_FLAGS(*pte);
+      *pte = PA2PTE(m) | PTE_V | flags;
+      *pte &= ~PTE_S;
+
+      acquire(&lru_lock);
+      (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
+      release(&lru_lock);
+      lrupush((uint64)m, (char*)va, pagetable);
+      return PTE2PA(*pte);
+    } else {
+      return 0;
+    }
+  }
   if((*pte & PTE_U) == 0)
     return 0;
   pa = PTE2PA(*pte);
@@ -196,9 +228,11 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       panic("uvmunmap: walk");
     if((*pte & PTE_V) == 0) {
       // swap된 페이지인지 확인
+      if (!(*pte & PTE_S))
+        panic("uvmunmap: not mapped");
+
       blkno = *pte >> 10;
       const int BLKS_PER_PG = PGSIZE / BSIZE;
-
       if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
         panic("uvmunmap: not mapped");
       
@@ -362,6 +396,9 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       panic("uvmcopy: pte should exist");
     if((*pte & PTE_V) == 0) {
       // swapout된 페이지인지 확인
+      if (!(*pte & PTE_S)) {
+        panic("uvmcopy: unswapped");
+      }
       blkno = *pte >> 10;
       const int BLKS_PER_PG = PGSIZE / BSIZE;
       if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG) {
@@ -380,7 +417,8 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       }
       // swap-in
       swapread((uint64)m, blkno);
-      *pte = PA2PTE(m) | PTE_FLAGS(*pte);
+      *pte = PA2PTE(m) | PTE_FLAGS(*pte) | PTE_V;
+      *pte &= ~PTE_S;
 
       acquire(&lru_lock);
       *swapmark[blkno / 8] &= ~(1L << (blkno % 8));

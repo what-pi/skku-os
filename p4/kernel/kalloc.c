@@ -97,7 +97,6 @@ kalloc(void)
 
   // kmem lock이 있어야 정확히 읽을 수 있지만
   // 락 들고 잘 위험을 막기 위해
-  // 코드가 번거로워지는 관계로
   // kmem 락을 들지 않는 코드로 수정
   
   // swap demon 식으로 할 걸 그랬나..
@@ -215,7 +214,7 @@ int swapout() {
         swapwrite(pa, i * 8 + j);
         uint64 flags = PTE_FLAGS(*pte);
         flags &= ~PTE_V;
-        flags |= (1L << 9);
+        flags |= PTE_S;
         *pte = (((uint64)i) << 13) | (((uint64)j) << 10) | flags;
         kfree((char*)pa);
         return 0;

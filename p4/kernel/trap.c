@@ -108,6 +108,7 @@ usertrap(void)
     swapread((uint64)m, blkno);
     int flags = PTE_FLAGS(*pte);
     *pte = PA2PTE(m) | PTE_V | flags;
+    *pte &= ~PTE_S;
 
     acquire(&lru_lock);
     (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
