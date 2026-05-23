@@ -224,6 +224,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
           target->inlru = 0;
           target->next->prev = target->prev;
           target->prev->next = target->next;
+          num_lru_pages--;
         }
         release(&lru_lock);
         kfree((void*)pa);
@@ -378,14 +379,12 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
         return -1;
       }
       swapread((uint64)m, blkno);
-      *pte |= PA2PTE(m);
-      *pte |= PTE_V;
-      lrupush((uint64)m, (char*)i, old);
+      int flags = PTE_FLAGS(*pte);
+      *pte = PA2PTE(m) | PTE_V | flags;
 
       acquire(&lru_lock);
       *swapmark[blkno / 8] &= ~(1L << (blkno % 8));
       release(&lru_lock);
-      
     }
 
     pa = PTE2PA(*pte);

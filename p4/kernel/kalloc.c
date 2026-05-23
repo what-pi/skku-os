@@ -99,9 +99,11 @@ kalloc(void)
   // 락 들고 잘 위험을 막기 위해
   // 코드가 번거로워지는 관계로
   // kmem 락을 들지 않는 코드로 수정
+  
+  // swap demon 식으로 할 걸 그랬나..
   while (num_free_pages <= 0) {
     if (swapout() != 0) {
-      printf("kalloc: out of memory");
+      printf("kalloc: out of memory\n");
       return 0;
     }
     // sw = 1;
@@ -131,8 +133,18 @@ lrupush(uint64 pa, char *vaddr, pagetable_t ptable)
   
   acquire(&lru_lock);
 
-  if (num_lru_pages < 0)
+  if (num_lru_pages < 0) {
+    release(&lru_lock);
+    printf("num_lru_pages: %d\n", num_lru_pages);
     panic("lrupush: num of lru pages is negative");
+  }
+
+  if (pages[pga].inlru == 1) {
+    release(&lru_lock);
+    printf("num_lru_pages: %d\n", num_lru_pages);
+    panic("lrupush: page is already in lru list\n");
+    return;
+  }
 
   if (num_lru_pages == 0) {
     pages[pga].vaddr = vaddr;
@@ -156,6 +168,7 @@ lrupush(uint64 pa, char *vaddr, pagetable_t ptable)
 }
 
 int swapout() {
+  // printf("swapout(): num_lru: %d\n", num_lru_pages);
   // choose victim
   acquire(&lru_lock);
   if (num_lru_pages<=0) {
@@ -164,8 +177,10 @@ int swapout() {
   pte_t *pte;
   uint64 pa;
   for (;;) {
-    last_lru = last_lru->next;
     if (!last_lru->inlru) {
+      release(&lru_lock);
+      printf("num_lru_pages: %d\n", num_lru_pages);
+      printf("num_free_pages: %d\n", num_free_pages);
       panic("swapout: inlru flag is not valid");
     }
     pte = walk(last_lru->pagetable, (uint64)last_lru->vaddr, 0);
@@ -179,8 +194,10 @@ int swapout() {
     if (*pte & PTE_A) {
       *pte &= ~PTE_A;
     } else {
+      // 탈출
       break;
     }
+    last_lru = last_lru->next;
   }
   // block search
   for (int i = 0; i < CHARMAX; i++) {
@@ -190,6 +207,8 @@ int swapout() {
         last_lru->prev->next = last_lru->next;
         last_lru->next->prev = last_lru->prev;
         last_lru->inlru = 0;
+        // 혼자 남으면 last_lru 그대로
+        last_lru = last_lru->next;
         num_lru_pages--;
         release(&lru_lock);
 
@@ -201,6 +220,7 @@ int swapout() {
       }
     }
   }
+  printf("swapout: swapspace is full\n");
   release(&lru_lock);
   return -1;
 }

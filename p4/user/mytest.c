@@ -17,20 +17,17 @@ void test1() {
     swapstat(&r, &w);
 
     int pid = fork();
-    for (int i=0; i<40 * 1024; i++) {
+    for (int i=0; i<10000; i++) {
         ptr = sbrk(4096);
         if (ptr == (void*)-1) {
           printf("sbrk failed at i=%d\n", i);
           break;
         }
         *(int *)ptr = i;
-        bw = w;
-        swapstat(&r, &w);
-        if (w != bw) {
-          printf("w: %d i: %d\n", w, i);
+        if (i % 1000 == 0) {
+          swapstat(&r, &w);
+          printf("r: %d, w: %d, i: %d\n", r, w, i);
         }
-        // deadlock?
-        printf("=\n");
     }
     if (pid != 0) {
       printfree();

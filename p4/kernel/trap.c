@@ -17,7 +17,6 @@ void kernelvec();
 
 extern int devintr();
 extern struct spinlock lru_lock;
-extern int num_lru_pages;
 extern char (*swapmark)[CHARMAX];
 
 void
@@ -85,6 +84,7 @@ usertrap(void)
       setkilled(p);
       goto err;
     }
+    // swap space의 pid와 va를 비교할 필요?
     release(&lru_lock);
     
     char* m;
