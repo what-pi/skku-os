@@ -5,7 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
-#include "fs.h";
+#include "fs.h"
 
 struct spinlock tickslock;
 uint ticks;

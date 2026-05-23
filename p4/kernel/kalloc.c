@@ -48,9 +48,10 @@ freerange(void *pa_start, void *pa_end)
 {
   char *p;
   p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE) {
     kfree(p);
     num_free_pages++;
+  }
 }
 
 void initswap() {
@@ -101,9 +102,10 @@ kalloc(void)
     }
   }
   r = kmem.freelist;
-  if(r)
+  if(r) {
     kmem.freelist = r->next;
     num_free_pages--;
+  }
   release(&kmem.lock);
 
   if(r)
@@ -151,7 +153,7 @@ int swapout() {
   pte_t *pte;
   for (;;) {
     last_lru = last_lru->next;
-    *pte = walk(last_lru->pagetable, last_lru->vaddr, 0);
+    pte = walk(last_lru->pagetable, (uint64) last_lru->vaddr, 0);
     if (*pte & PTE_A) {
       *pte &= ~PTE_A;
     } else {

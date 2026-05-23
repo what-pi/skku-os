@@ -218,7 +218,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
         acquire(&lru_lock);
         struct page* cur = page_lru_head;
         for (;;) {
-          if (cur->vaddr == va) {
+          if ((uint64) cur->vaddr == va) {
             cur->next->prev = cur->prev;
             cur->prev->next = cur->next;
             release(&lru_lock);
@@ -227,7 +227,9 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
           cur = cur->next;
           if (cur == page_lru_head) {
             release(&lru_lock);
-            panic("uvmunmap: not found in lru list");
+            // panic("uvmunmap: not found in lru list");
+            // 유저에게 할당된 페이지가 아닐 수 있다.
+            break;
           }
         }
         uint64 pa = PTE2PA(*pte);

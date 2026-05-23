@@ -68,6 +68,8 @@ void            kfree(void *);
 void            kinit(void);
 void            lrupush(char* vaddr, pagetable_t ptable);
 void            lruinit(char* vaddr, pagetable_t ptable);
+void            initswap(void);
+int             swapout(void);
 
 // log.c
 void            initlog(int, struct superblock*);
