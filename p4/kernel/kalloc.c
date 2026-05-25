@@ -172,6 +172,7 @@ int swapout() {
   // choose victim
   acquire(&lru_lock);
   if (num_lru_pages<=0) {
+    release(&lru_lock);
     return -1;
   }
   pte_t *pte;

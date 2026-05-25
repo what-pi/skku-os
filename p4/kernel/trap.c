@@ -262,4 +262,3 @@ devintr()
     return 0;
   }
 }
-
