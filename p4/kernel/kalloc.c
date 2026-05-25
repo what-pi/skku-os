@@ -96,9 +96,6 @@ kalloc(void)
   struct run *r;
   // int sw = 0;
 
-  // 락 들고 잘 위험을 막기 위해
-  // kmem 락을 들지 않음
-
   // swap demon
   while (num_free_pages <= 100) {
     while (num_free_pages < 2000) {
@@ -213,6 +210,7 @@ int swapout() {
         last_lru = last_lru->next;
         num_lru_pages--;
         release(&lru_lock);
+
         swapwrite(pa, i * 8 + j);
         uint64 flags = PTE_FLAGS(*pte);
         flags &= ~PTE_V;

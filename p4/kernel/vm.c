@@ -242,6 +242,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     panic("uvmunmap: not aligned");
 
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
+    swapped = 0;
     if((pte = walk(pagetable, a, 0)) == 0)
       panic("uvmunmap: walk");
     if((*pte & PTE_V) == 0) {
@@ -269,7 +270,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     }
     if(do_free){
       if (!swapped) {
-        uint64 pa = PTE2PA(*pte);     
+        uint64 pa = PTE2PA(*pte);
         acquire(&lru_lock);
         struct page *target = &pages[pa / PGSIZE]; // pa also page-aligned
         if (target->inlru) {
@@ -417,30 +418,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       if (!(*pte & PTE_S)) {
         panic("uvmcopy: unswapped");
       }
-      blkno = *pte >> 10;
-      const int BLKS_PER_PG = PGSIZE / BSIZE;
-      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG) {
-        // blkno 관련 값이 아님
-        panic("uvmcopy: page not present");
-      }
-      acquire(&lru_lock);
-      if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
-        panic("uvmcopy: blkno is invalid");
-      }
-      release(&lru_lock);
-      char *m;
-      if ((m = kalloc()) == 0) {
-        printf("uvmcopy: kalloc failed");
-        return -1;
-      }
-      // swap-in
-      swapread((uint64)m, blkno);
-      *pte = PA2PTE(m) | PTE_FLAGS(*pte) | PTE_V;
-      *pte &= ~PTE_S;
-
-      acquire(&lru_lock);
-      *swapmark[blkno / 8] &= ~(1L << (blkno % 8));
-      release(&lru_lock);
+      walkaddr_withswap(old, i);
     }
 
     pa = PTE2PA(*pte);
