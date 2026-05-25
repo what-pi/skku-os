@@ -7,6 +7,7 @@
 #include "memlayout.h"
 #include "spinlock.h"
 #include "riscv.h"
+#include "proc.h"
 #include "defs.h"
 #include "fs.h"
 
@@ -212,7 +213,6 @@ int swapout() {
         last_lru = last_lru->next;
         num_lru_pages--;
         release(&lru_lock);
-
         swapwrite(pa, i * 8 + j);
         uint64 flags = PTE_FLAGS(*pte);
         flags &= ~PTE_V;
