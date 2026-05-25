@@ -123,24 +123,41 @@ walkaddr(pagetable_t pagetable, uint64 va)
   pte = walk(pagetable, va, 0);
   if(pte == 0)
     return 0;
-  if((*pte & PTE_V) == 0) {
+  if((*pte & PTE_V) == 0)
+    return 0;
+  if((*pte & PTE_U) == 0)
+    return 0;
+  pa = PTE2PA(*pte);
+  return pa;
+}
+
+uint64
+walkaddr_withswap(pagetable_t pagetable, uint64 va) {
+  pte_t* pte;
+  uint64 pa;
+
+  if (va >= MAXVA) return 0;
+
+  pte = walk(pagetable, va, 0);
+  if (pte == 0) return 0;
+  if ((*pte & PTE_V) == 0) {
     if (*pte & PTE_S) {
       int blkno = (*pte) >> 10;
       const int BLKS_PER_PG = PGSIZE / BSIZE;
 
       if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
-        panic("walkaddr(): invalid blkno");
+        panic("walkaddr_withswap(): invalid blkno");
 
       acquire(&lru_lock);
       if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8))))
-        panic("walkaddr(): swapmark is empty");
+        panic("walkaddr_withswap(): swapmark is empty");
       // swap space의 pid와 va를 비교할 필요?
       release(&lru_lock);
 
       // swap-in
       char* m;
       if ((m = kalloc()) == 0) {
-        printf("usertrap(): kalloc failed in walkaddr");
+        printf("walkaddr_withswap(): kalloc failed in walkaddr");
         return 0;
       }
       swapread((uint64)m, blkno);
@@ -157,8 +174,7 @@ walkaddr(pagetable_t pagetable, uint64 va)
       return 0;
     }
   }
-  if((*pte & PTE_U) == 0)
-    return 0;
+  if ((*pte & PTE_U) == 0) return 0;
   pa = PTE2PA(*pte);
   return pa;
 }
@@ -228,7 +244,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       panic("uvmunmap: walk");
     if((*pte & PTE_V) == 0) {
       // swap된 페이지인지 확인
-      if (!(*pte & PTE_S))
+      if (!(*pte & PTE_S)) 
         panic("uvmunmap: not mapped");
 
       blkno = *pte >> 10;

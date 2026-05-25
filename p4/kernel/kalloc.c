@@ -95,34 +95,35 @@ kalloc(void)
   struct run *r;
   // int sw = 0;
 
-  // kmem lock이 있어야 정확히 읽을 수 있지만
   // 락 들고 잘 위험을 막기 위해
-  // kmem 락을 들지 않는 코드로 수정
-  
-  // swap demon 식으로 할 걸 그랬나..
-  while (num_free_pages <= 0) {
-    if (swapout() != 0) {
-      printf("kalloc: out of memory\n");
-      return 0;
+  // kmem 락을 들지 않음
+
+  // swap demon
+  while (num_free_pages <= 100) {
+    while (num_free_pages < 2000) {
+      if (swapout() != 0) {
+        if (num_free_pages <= 0) {
+          printf("kalloc: out of memory\n");
+          return 0;
+        } else {
+          goto kal;
+        }
+      }
     }
-    // sw = 1;
   }
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if(r) {
-    kmem.freelist = r->next;
-    num_free_pages--;
-  }
-  release(&kmem.lock);
+  kal:
+    acquire(&kmem.lock);
+    r = kmem.freelist;
+    if(r) {
+      kmem.freelist = r->next;
+      num_free_pages--;
+    }
+    release(&kmem.lock);
 
-  // if (sw) {
-  //   printf("kalloc: swapout 성공");
-  // }
-
-  if(r)
-    memset((char*)r, 5, PGSIZE); // fill with junk
-  return (void*)r;
+    if(r)
+      memset((char*)r, 5, PGSIZE); // fill with junk
+    return (void*)r;
 }
 
 void 

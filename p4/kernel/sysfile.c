@@ -76,6 +76,13 @@ sys_read(void)
   argint(2, &n);
   if(argfd(0, 0, &f) < 0)
     return -1;
+
+  // pf 유도
+  struct proc* pr = myproc();
+  for (int i = 0; i <= (n / PGSIZE); i++) {
+    walkaddr_withswap(pr->pagetable, p + i);
+  }
+  
   return fileread(f, p, n);
 }
 
@@ -90,6 +97,12 @@ sys_write(void)
   argint(2, &n);
   if(argfd(0, 0, &f) < 0)
     return -1;
+
+  // pf 유도
+  struct proc *pr = myproc();
+  for (int i = 0; i <= (n / PGSIZE); i++) {
+    walkaddr_withswap(pr->pagetable, p + i);
+  }
 
   return filewrite(f, p, n);
 }
