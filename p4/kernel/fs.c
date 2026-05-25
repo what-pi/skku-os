@@ -698,6 +698,7 @@ nameiparent(char *path, char *name)
   return namex(path, 1, name);
 }
 
+// physical address로 수정
 // pa4: swapread
 void
 swapread(uint64 pptr, int blkno)
@@ -717,10 +718,7 @@ swapread(uint64 pptr, int blkno)
   }
 }
 
-// 않이
-// swapout을 요청한 프로세스와
-// swapout 당하는 메모리의 주인 프로세스는 다르잖아
-// 애초에 왜 virtual adress로 인자를 받아
+// physical address로 수정
 // pa4: swapwrite
 void
 swapwrite(uint64 pptr, int blkno)

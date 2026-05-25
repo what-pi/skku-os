@@ -517,11 +517,7 @@ sys_pipe(void)
   return 0;
 }
 
-// 않이 이걸 애초에
-// 왜 시스템 꼴로 뺴놓은거?
-// bitmap이랑 lru page list의 무결성
-// 을 보장하면서 처리해야 하는데
-// 이걸 왜 유저가 직접 날릴 수 있도록 만듦?
+// these system call is not valid
 // pa4: swap functions sysfile
 uint64 
 sys_swapread(void)
@@ -532,7 +528,6 @@ sys_swapread(void)
     argaddr(0, &ptr);
     argint(1, &blkno);
 
-    // swap 명령어를 왜 유저 쪽에서 호출하도록 만듦?
     swapread(ptr, blkno);
     return 0;
 }

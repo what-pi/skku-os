@@ -70,6 +70,7 @@ void            lrupush(uint64 pa, char* vaddr, pagetable_t ptable);
 void            initswap(void);
 int             swapout(void);
 void            printfree(void);
+void            verifynumlru(void);
 
 // log.c
 void            initlog(int, struct superblock*);

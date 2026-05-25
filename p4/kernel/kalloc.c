@@ -166,49 +166,75 @@ lrupush(uint64 pa, char *vaddr, pagetable_t ptable)
 }
 
 int swapout() {
-  // printf("swapout(): num_lru: %d\n", num_lru_pages);
-  // choose victim
+  struct proc *p = myproc();
+  if (p == 0) return -1;
+
+  verifynumlru();
+  // choose victim (only from current process)
   acquire(&lru_lock);
-  if (num_lru_pages<=0) {
+  if (num_lru_pages <= 0) {
     release(&lru_lock);
     return -1;
   }
   pte_t *pte;
   uint64 pa;
+  struct page *victim = 0;
+  struct page *cur = last_lru;
+  struct page *start = cur;
+  int full_round = 0;
+
   for (;;) {
-    if (!last_lru->inlru) {
+    if (!cur->inlru) {
       release(&lru_lock);
       printf("num_lru_pages: %d\n", num_lru_pages);
       printf("num_free_pages: %d\n", num_free_pages);
       panic("swapout: inlru flag is not valid");
     }
-    pte = walk(last_lru->pagetable, (uint64)last_lru->vaddr, 0);
-    if ((uint64) pte == 0 || !(*pte & PTE_V)) {
-      panic("swapout: pte is null pointer or not valid");
+    if (cur->pagetable == p->pagetable) {
+      pte = walk(cur->pagetable, (uint64)cur->vaddr, 0);
+      if ((uint64) pte == 0 || !(*pte & PTE_V)) {
+        panic("swapout: pte is null pointer or not valid");
+      }
+      pa = PTE2PA(*pte);
+      if (&pages[pa / PGSIZE] != cur) {
+        panic("swapout: pa is not correct with lru's va");
+      }
+      if (*pte & PTE_A) {
+        *pte &= ~PTE_A;
+      } else {
+        victim = cur;
+        break;
+      }
     }
-    pa = PTE2PA(*pte);
-    if (&pages[pa / PGSIZE] != last_lru) {
-      panic("swapout: pa is not correct with lru's va");
+    cur = cur->next;
+    if (cur == start) {
+      full_round++;
+      if (full_round >= 2) {
+        // no victim found in current process
+        release(&lru_lock);
+        return -1;
+      }
     }
-    if (*pte & PTE_A) {
-      *pte &= ~PTE_A;
-    } else {
-      // 탈출
-      break;
-    }
-    last_lru = last_lru->next;
   }
+
   // block search
   for (int i = 0; i < CHARMAX; i++) {
     for (int j=0; j<8; j++) {
       if (!((*swapmark)[i] & (1L << j))) {
         (*swapmark)[i] |= (1L << j);
-        last_lru->prev->next = last_lru->next;
-        last_lru->next->prev = last_lru->prev;
-        last_lru->inlru = 0;
-        // 혼자 남으면 last_lru 그대로
-        last_lru = last_lru->next;
+        victim->prev->next = victim->next;
+        victim->next->prev = victim->prev;
+        victim->inlru = 0;
+        if (victim == page_lru_head) {
+          page_lru_head = victim->prev;
+        }
+        if (victim == last_lru) {
+          last_lru = victim->next;
+        }
         num_lru_pages--;
+        if (num_lru_pages > 0 && last_lru == last_lru->next) {
+          panic("swapout: num of lru is not 0");
+        }
         release(&lru_lock);
 
         swapwrite(pa, i * 8 + j);
@@ -224,6 +250,51 @@ int swapout() {
   printf("swapout: swapspace is full\n");
   release(&lru_lock);
   return -1;
+}
+
+void verifynumlru() {
+  acquire(&lru_lock);
+  if (last_lru == 0) {
+    return;
+  }
+  int cnt = 0;
+  for (int i = 0; i < PHYSTOP/PGSIZE; i++) {
+    if (pages[i].inlru) {
+      cnt++;
+    }
+  }
+  int cntlist = 0;
+  if (last_lru != last_lru->next) {
+    struct page *cur = last_lru;
+    for (;;) {
+      cntlist++;
+      cur = cur->next;
+      if (cur == last_lru) {
+        break;
+      }
+    }
+  } else {
+    if (last_lru->inlru) {
+      cntlist = 1;
+    }
+  }
+  if (cnt != num_lru_pages) {
+    int n = num_lru_pages;
+    release(&lru_lock);
+    printf("num_lru_pages: %d\n", n);
+    printf("inlru count: %d\n", cnt);
+    printf("search count: %d\n", cntlist);
+    panic("num_lru_pages is not correct");
+  }
+  if (cnt != cntlist) {
+    int n = num_lru_pages;
+    release(&lru_lock);
+    printf("num_lru_pages: %d\n", n);
+    printf("inlru count: %d\n", cnt);
+    printf("search count: %d\n", cntlist);
+    panic("num_lru_pages is not correct");
+  }
+  release(&lru_lock);
 }
 
 void printfree() {

@@ -22,6 +22,7 @@ extern struct spinlock lru_lock;
 extern int num_lru_pages;
 extern char (*swapmark)[CHARMAX];
 extern struct page* page_lru_head;
+extern struct page* last_lru;
 
 // Make a direct-map page table for the kernel.
 pagetable_t
@@ -278,6 +279,12 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
           target->next->prev = target->prev;
           target->prev->next = target->next;
           num_lru_pages--;
+          if (target == page_lru_head) {
+            page_lru_head = target->prev;
+          }
+          if (target == last_lru) {
+            last_lru = target->next;
+          }
         }
         release(&lru_lock);
         kfree((void*)pa);
@@ -408,7 +415,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   uint64 pa, i;
   uint flags;
   char *mem;
-  int blkno;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
