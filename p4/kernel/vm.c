@@ -273,7 +273,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       if (!swapped) {
         uint64 pa = PTE2PA(*pte);
         acquire(&lru_lock);
-        struct page *target = &pages[pa / PGSIZE]; // pa also page-aligned
+        struct page *target = &pages[(pa - KERNBASE) / PGSIZE]; // pa also page-aligned
         if (target->inlru) {
           target->inlru = 0;
           target->next->prev = target->prev;

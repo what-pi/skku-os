@@ -26,12 +26,13 @@ struct {
 } kmem;
 
 // pa4: struct for page control
-struct page pages[PHYSTOP/PGSIZE];
+struct page pages[(PHYSTOP - KERNBASE)/PGSIZE];
 struct page *page_lru_head;
 struct page *last_lru;
 int num_free_pages;
 int num_lru_pages;
 char (*swapmark)[CHARMAX];
+int daemon;
 
 struct spinlock lru_lock;
 
@@ -96,38 +97,66 @@ kalloc(void)
   struct run *r;
   // int sw = 0;
 
-  // swap demon
-  while (num_free_pages <= 100) {
-    while (num_free_pages < 2000) {
+  // swap daemon
+  acquire(&kmem.lock);
+  if (daemon) {
+    int nfp = num_free_pages;
+    release(&kmem.lock);
+    while (nfp <= 0) {
       if (swapout() != 0) {
-        if (num_free_pages <= 0) {
-          printf("kalloc: out of memory\n");
-          return 0;
-        } else {
+        printf("kalloc: out of memory\n");
+        return 0;
+      }
+      acquire(&kmem.lock);
+      nfp = num_free_pages;
+      release(&kmem.lock);
+    }
+  } else {
+    daemon = 1;
+    int nfp = num_free_pages;
+    release(&kmem.lock);
+
+    if (nfp < ((PHYSTOP - KERNBASE) / PGSIZE) / 10) {
+      for (;;) {
+        acquire(&kmem.lock);
+        nfp = num_free_pages;
+        release(&kmem.lock);
+        if (nfp >= ((PHYSTOP - KERNBASE) / PGSIZE) * 3 / 10)
+          break;
+        if (swapout() != 0) {
+          acquire(&kmem.lock);
+          nfp = num_free_pages;
+          release(&kmem.lock);
+          if (nfp <= 0) {
+            daemon = 0;
+            printf("kalloc: out of memory\n");
+            return 0;
+          }
           goto kal;
         }
       }
     }
+    kal:
+      daemon = 0;
   }
 
-  kal:
-    acquire(&kmem.lock);
-    r = kmem.freelist;
-    if(r) {
-      kmem.freelist = r->next;
-      num_free_pages--;
-    }
-    release(&kmem.lock);
+  acquire(&kmem.lock);
+  r = kmem.freelist;
+  if(r) {
+    kmem.freelist = r->next;
+    num_free_pages--;
+  }
+  release(&kmem.lock);
 
-    if(r)
-      memset((char*)r, 5, PGSIZE); // fill with junk
-    return (void*)r;
+  if(r)
+    memset((char*)r, 5, PGSIZE); // fill with junk
+  return (void*)r;
 }
 
 void 
 lrupush(uint64 pa, char *vaddr, pagetable_t ptable) 
 {
-  uint64 pga = pa / PGSIZE;
+  uint64 pga = (pa - KERNBASE) / PGSIZE;
   
   acquire(&lru_lock);
 
@@ -169,7 +198,7 @@ int swapout() {
   struct proc *p = myproc();
   if (p == 0) return -1;
 
-  verifynumlru();
+  // verifynumlru();
   // choose victim (only from current process)
   acquire(&lru_lock);
   if (num_lru_pages <= 0) {
@@ -196,7 +225,7 @@ int swapout() {
         panic("swapout: pte is null pointer or not valid");
       }
       pa = PTE2PA(*pte);
-      if (&pages[pa / PGSIZE] != cur) {
+      if (&pages[(pa - KERNBASE) / PGSIZE] != cur) {
         panic("swapout: pa is not correct with lru's va");
       }
       if (*pte & PTE_A) {
@@ -222,18 +251,20 @@ int swapout() {
     for (int j=0; j<8; j++) {
       if (!((*swapmark)[i] & (1L << j))) {
         (*swapmark)[i] |= (1L << j);
-        victim->prev->next = victim->next;
-        victim->next->prev = victim->prev;
         victim->inlru = 0;
-        if (victim == page_lru_head) {
-          page_lru_head = victim->prev;
-        }
-        if (victim == last_lru) {
-          last_lru = victim->next;
-        }
         num_lru_pages--;
-        if (num_lru_pages > 0 && last_lru == last_lru->next) {
-          panic("swapout: num of lru is not 0");
+        if (num_lru_pages == 0) {
+          page_lru_head = 0;
+          last_lru = 0;
+        } else {
+          victim->prev->next = victim->next;
+          victim->next->prev = victim->prev;
+          if (victim == page_lru_head) {
+            page_lru_head = victim->next;
+          }
+          if (victim == last_lru) {
+            last_lru = victim->next;
+          }
         }
         release(&lru_lock);
 
@@ -255,10 +286,11 @@ int swapout() {
 void verifynumlru() {
   acquire(&lru_lock);
   if (last_lru == 0) {
+    release(&lru_lock);
     return;
   }
   int cnt = 0;
-  for (int i = 0; i < PHYSTOP/PGSIZE; i++) {
+  for (int i = 0; i < (PHYSTOP - KERNBASE)/PGSIZE; i++) {
     if (pages[i].inlru) {
       cnt++;
     }

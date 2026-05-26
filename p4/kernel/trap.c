@@ -74,8 +74,8 @@ usertrap(void)
     // pagefault
     uint64 va = PGROUNDDOWN(r_stval());
     pte_t* pte = walk(p->pagetable, va, 0);
-    printf("pf fault: %lx\n", va);
-    printf("pte: %lx\n", *pte);
+    // printf("pf fault: %lx\n", va);
+    // printf("pte: %lx\n", *pte);
     if (pte == 0 || va > p->sz) {
       printf("usertrap(): invalid access");
       setkilled(p);
