@@ -555,6 +555,9 @@ sys_swapstat(void)
   argaddr(0, &user_nr_read_ptr);
   argaddr(1, &user_nr_write_ptr);
 
+  if (walkaddr_withswap(p->pagetable, user_nr_read_ptr) == 0) return -1;
+  if (walkaddr_withswap(p->pagetable, user_nr_write_ptr) == 0) return -1;
+
   if (copyout(p->pagetable, user_nr_read_ptr, (char*)&nr_sectors_read, sizeof(int)) < 0 ||
   copyout(p->pagetable, user_nr_write_ptr, (char *)&nr_sectors_write, sizeof(int)) < 0)
     return -1;

@@ -17,7 +17,7 @@ void kernelvec();
 
 extern int devintr();
 extern struct spinlock lru_lock;
-extern char (*swapmark)[CHARMAX];
+extern char swaprefcnt[];
 
 void
 trapinit(void)
@@ -82,23 +82,19 @@ usertrap(void)
       goto err;
     }
     int blkno = (*pte) >> 10;
-    const int BLKS_PER_PG = PGSIZE / BSIZE;
 
-    if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+    if (blkno < 0 || blkno >= PGMAX)
       panic("usertrap(): invalid pagefault");
 
     acquire(&lru_lock);
-    if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8)))) {
+    if (swaprefcnt[blkno] == 0) {
       release(&lru_lock);
-
       printf("usertrap(): invalid pagefault");
       setkilled(p);
       goto err;
     }
-    // swap space의 pid와 va를 비교할 필요?
     release(&lru_lock);
 
-    // swap-in
     char* m;
     if ((m = kalloc()) == 0) {
       printf("usertrap(): kalloc failed in pagefault handler");
@@ -109,9 +105,9 @@ usertrap(void)
     int flags = PTE_FLAGS(*pte);
     flags &= ~PTE_S;
     *pte = PA2PTE(m) | PTE_V | flags;
-    
+
     acquire(&lru_lock);
-    (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
+    swaprefcnt[blkno]--;
     release(&lru_lock);
     lrupush((uint64)m, (char*)va, p->pagetable);
   } else {

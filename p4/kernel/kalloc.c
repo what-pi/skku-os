@@ -31,7 +31,7 @@ struct page *page_lru_head;
 struct page *last_lru;
 int num_free_pages;
 int num_lru_pages;
-char (*swapmark)[CHARMAX];
+char swaprefcnt[PGMAX];
 int daemon;
 
 struct spinlock lru_lock;
@@ -57,10 +57,7 @@ freerange(void *pa_start, void *pa_end)
 }
 
 void initswap() {
-  swapmark = kalloc();
-  for (int i = 0; i < CHARMAX; i++) {
-    (*swapmark)[i] = 0;
-  }
+  memset(swaprefcnt, 0, sizeof(swaprefcnt));
 }
 
 // Free the page of physical memory pointed at by pa,
@@ -247,35 +244,33 @@ int swapout() {
   }
 
   // block search
-  for (int i = 0; i < CHARMAX; i++) {
-    for (int j=0; j<8; j++) {
-      if (!((*swapmark)[i] & (1L << j))) {
-        (*swapmark)[i] |= (1L << j);
-        victim->inlru = 0;
-        num_lru_pages--;
-        if (num_lru_pages == 0) {
-          page_lru_head = 0;
-          last_lru = 0;
-        } else {
-          victim->prev->next = victim->next;
-          victim->next->prev = victim->prev;
-          if (victim == page_lru_head) {
-            page_lru_head = victim->next;
-          }
-          if (victim == last_lru) {
-            last_lru = victim->next;
-          }
+  for (int blk = 0; blk < PGMAX; blk++) {
+    if (swaprefcnt[blk] == 0) {
+      swaprefcnt[blk] = 1;
+      victim->inlru = 0;
+      num_lru_pages--;
+      if (num_lru_pages == 0) {
+        page_lru_head = 0;
+        last_lru = 0;
+      } else {
+        victim->prev->next = victim->next;
+        victim->next->prev = victim->prev;
+        if (victim == page_lru_head) {
+          page_lru_head = victim->next;
         }
-        release(&lru_lock);
-
-        swapwrite(pa, i * 8 + j);
-        uint64 flags = PTE_FLAGS(*pte);
-        flags &= ~PTE_V;
-        flags |= PTE_S;
-        *pte = (((uint64)i) << 13) | (((uint64)j) << 10) | flags;
-        kfree((char*)pa);
-        return 0;
+        if (victim == last_lru) {
+          last_lru = victim->next;
+        }
       }
+      release(&lru_lock);
+
+      swapwrite(pa, blk);
+      uint64 flags = PTE_FLAGS(*pte);
+      flags &= ~PTE_V;
+      flags |= PTE_S;
+      *pte = ((uint64)blk << 10) | flags;
+      kfree((char*)pa);
+      return 0;
     }
   }
   printf("swapout: swapspace is full\n");

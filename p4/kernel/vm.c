@@ -20,7 +20,7 @@ extern char trampoline[]; // trampoline.S
 extern struct page pages[PHYSTOP / PGSIZE];
 extern struct spinlock lru_lock;
 extern int num_lru_pages;
-extern char (*swapmark)[CHARMAX];
+extern char swaprefcnt[];
 extern struct page* page_lru_head;
 extern struct page* last_lru;
 
@@ -146,18 +146,15 @@ walkaddr_withswap(pagetable_t pagetable, uint64 va) {
   if ((*pte & PTE_V) == 0) {
     if (*pte & PTE_S) {
       int blkno = (*pte) >> 10;
-      const int BLKS_PER_PG = PGSIZE / BSIZE;
 
-      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
+      if (blkno < 0 || blkno >= PGMAX)
         panic("walkaddr_withswap(): invalid blkno");
 
       acquire(&lru_lock);
-      if (!((*swapmark)[blkno / 8] & (1L << (blkno % 8))))
-        panic("walkaddr_withswap(): swapmark is empty");
-      // swap space의 pid와 va를 비교할 필요?
+      if (swaprefcnt[blkno] == 0)
+        panic("walkaddr_withswap(): swaprefcnt is zero");
       release(&lru_lock);
 
-      // swap-in
       char* m;
       if ((m = kalloc()) == 0) {
         printf("walkaddr_withswap(): kalloc failed in walkaddr");
@@ -169,7 +166,7 @@ walkaddr_withswap(pagetable_t pagetable, uint64 va) {
       *pte &= ~PTE_S;
 
       acquire(&lru_lock);
-      (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
+      swaprefcnt[blkno]--;
       release(&lru_lock);
       lrupush((uint64)m, (char*)va, pagetable);
       return PTE2PA(*pte);
@@ -252,13 +249,12 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
         panic("uvmunmap: not mapped");
 
       blkno = *pte >> 10;
-      const int BLKS_PER_PG = PGSIZE / BSIZE;
-      if (blkno < 0 || blkno >= SWAPMAX / BLKS_PER_PG)
-        panic("uvmunmap: not mapped");
+      if (blkno < 0 || blkno >= PGMAX)
+        panic("uvmunmap: invalid swap blkno");
       
       acquire(&lru_lock);
-      if ((*swapmark)[blkno / 8] & (1L << (blkno % 8))) {
-        (*swapmark)[blkno / 8] &= ~(1L << (blkno % 8));
+      if (swaprefcnt[blkno] > 0) {
+        swaprefcnt[blkno]--;
         swapped = 1;
       } else {
         panic("uvmunmap: not mapped");
@@ -417,20 +413,44 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
+  retry:
     if((pte = walk(old, i, 0)) == 0)
       panic("uvmcopy: pte should exist");
+
     if((*pte & PTE_V) == 0) {
-      // swapout된 페이지인지 확인
       if (!(*pte & PTE_S)) {
         panic("uvmcopy: unswapped");
       }
-      walkaddr_withswap(old, i);
+
+      int blkno = (*pte) >> 10;
+
+      pte_t *cpte = walk(new, i, 1);
+      if (cpte == 0)
+        goto err;
+      *cpte = *pte;
+
+      acquire(&lru_lock);
+      swaprefcnt[blkno]++;
+      release(&lru_lock);
+
+      continue;
     }
 
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
     if((mem = kalloc()) == 0)
       goto err;
+
+    // kalloc이 성공했지만
+    // 복사하려는 페이지가 swapout될 수 있음
+    // 그럴 경우 retry
+    if((*pte & PTE_V) == 0) {
+      kfree(mem);
+      goto retry;
+    }
+    pa = PTE2PA(*pte);
+    flags = PTE_FLAGS(*pte);
+
     memmove(mem, (char*)pa, PGSIZE);
     if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
       kfree(mem);
