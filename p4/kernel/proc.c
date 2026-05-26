@@ -411,12 +411,16 @@ wait(uint64 addr)
         if(pp->state == ZOMBIE){
           // Found one.
           pid = pp->pid;
-          if(addr != 0 && copyout(p->pagetable, addr, (char *)&pp->xstate,
-                                  sizeof(pp->xstate)) < 0) {
-            release(&pp->lock);
-            release(&wait_lock);
+          int xstate = pp->xstate;
+          
+          release(&pp->lock);
+          release(&wait_lock);
+          if(addr != 0 && copyout(p->pagetable, addr, (char *)&xstate, sizeof(xstate)) < 0) { 
             return -1;
           }
+          acquire(&wait_lock);
+          acquire(&pp->lock);
+          
           freeproc(pp);
           release(&pp->lock);
           release(&wait_lock);

@@ -90,7 +90,10 @@ pipewrite(struct pipe *pi, uint64 addr, int n)
       sleep(&pi->nwrite, &pi->lock);
     } else {
       char ch;
-      if(copyin(pr->pagetable, &ch, addr + i, 1) == -1)
+      release(&pi->lock);
+      int ret = copyin(pr->pagetable, &ch, addr + i, 1);
+      acquire(&pi->lock);
+      if(ret == -1)
         break;
       pi->data[pi->nwrite++ % PIPESIZE] = ch;
       i++;
@@ -121,7 +124,10 @@ piperead(struct pipe *pi, uint64 addr, int n)
     if(pi->nread == pi->nwrite)
       break;
     ch = pi->data[pi->nread++ % PIPESIZE];
-    if(copyout(pr->pagetable, addr + i, &ch, 1) == -1)
+    release(&pi->lock);
+    int ret = copyout(pr->pagetable, addr + i, &ch, 1);
+    acquire(&pi->lock);
+    if(ret == -1)
       break;
   }
   wakeup(&pi->nwrite);  //DOC: piperead-wakeup

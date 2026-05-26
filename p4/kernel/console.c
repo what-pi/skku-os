@@ -109,7 +109,10 @@ consoleread(int user_dst, uint64 dst, int n)
 
     // copy the input byte to the user-space buffer.
     cbuf = c;
-    if(either_copyout(user_dst, dst, &cbuf, 1) == -1)
+    release(&cons.lock);
+    int ret = either_copyout(user_dst, dst, &cbuf, 1);
+    acquire(&cons.lock);
+    if(ret == -1)
       break;
 
     dst++;
